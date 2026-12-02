@@ -102,7 +102,12 @@ def add_media():
     # --- STEP 5: MAPPING DATA ---
     official_title = d.get('title' if media_type == 'Movie' else 'name')
     genres_list = [g.get('name') for g in d.get('genres', [])]
-    p_poster_path = d.get('poster_path')  # like /abc123.jpg, or None if TMDB has no poster
+
+    # The synopsis comes back in the same TMDB call. An empty overview becomes None.
+    p_synopsis = (d.get('overview') or '').strip() or None
+
+    # The poster path (like /abc123.jpg) also comes back in the same call. Only the path is kept.
+    p_poster = d.get('poster_path') or None
 
     # Initialize all parameters to prevent NameErrors
     p_year, p_country, p_extra_info, p_runtime = None, 'US', 'Unknown', 0
@@ -164,7 +169,13 @@ def add_media():
         print(f" Dir: {p_extra_info[:25]} | {p_country} | {p_runtime}m")
         print(f" Gen: {', '.join(genres_list[:4])}")
         print(f" Watched before logging: {'Yes' if p_watched_pre_log else 'No'}")
-    print(f" Poster: {p_poster_path if p_poster_path else 'none on TMDB'}")
+
+    if p_synopsis:
+        print(f" Synopsis: found ({len(p_synopsis)} characters)")
+    else:
+        print(" Synopsis: none on TMDB yet")
+
+    print(f" Poster: {'found' if p_poster else 'none on TMDB yet'}")
 
     confirm = input(f" COMMIT {media_type} to Database? [y/N]: ").strip().lower()
     if confirm != 'y':
@@ -185,12 +196,36 @@ def add_media():
             p_completed, p_seasons, p_episodes, p_pre_log, p_watched_pre_log
         ))
 
-        # Save the poster in the same transaction, so a title is never half saved
-        if p_poster_path:
-            cur.execute("CALL registry.set_poster(%s, %s, %s)", (media_type, tmdb_id, p_poster_path))
-
         conn.commit()
         print(f" SUCCESS: {official_title} REGISTERED.")
+
+        # --- STEP 8: SAVE THE SYNOPSIS AND THE POSTER ---
+        # Each is a separate save after the title is safely in. If one fails, the
+        # title stays registered and the matching backfill script can fix it later.
+        if p_synopsis:
+            try:
+                cur.execute("CALL registry.set_synopsis(%s, %s, %s)", (media_type, tmdb_id, p_synopsis))
+                conn.commit()
+                print(" SYNOPSIS saved.")
+            except Exception as e:
+                conn.rollback()
+                print(f" WARNING: {official_title} was saved, but its synopsis was not: {e}")
+                print(" Run backfill-synopsis.py later to fill it in.")
+        else:
+            print(" No synopsis on TMDB yet. backfill-synopsis.py can pick it up later.")
+
+        if p_poster:
+            try:
+                cur.execute("CALL registry.set_poster(%s, %s, %s)", (media_type, tmdb_id, p_poster))
+                conn.commit()
+                print(" POSTER saved.")
+            except Exception as e:
+                conn.rollback()
+                print(f" WARNING: {official_title} was saved, but its poster was not: {e}")
+                print(" Run backfill-poster.py later to fill it in.")
+        else:
+            print(" No poster on TMDB yet. backfill-poster.py can pick it up later.")
+
         sys.exit(0)
 
     except Exception as e:
