@@ -20,7 +20,7 @@ CREATE SCHEMA watchlogs;
 -- ║                name, short day name, day of week number,     ║
 -- ║                weekend flag                                  ║
 -- ║  ONE ROW PER   calendar day                                  ║
--- ║  USED BY       series_log and movie_log (start and end dates)║
+-- ║  USED BY       series_log and movie_log (start & end dates)  ║
 -- ║  RULES         Year must be 2025 or later. Logs can only use ║
 -- ║                dates that exist in this table.               ║
 -- ║  NOTE          Add new years with CALL                       ║
@@ -58,7 +58,6 @@ CREATE TABLE public.dates_table (
 -- ║                address, like /abc123.jpg. The picture itself ║
 -- ║                is never stored.                              ║
 -- ╚══════════════════════════════════════════════════════════════╝
-
 CREATE TABLE registry.series_metadata (
     series_id SERIAL PRIMARY KEY, 
     series_code VARCHAR(20) UNIQUE NOT NULL,
@@ -70,6 +69,7 @@ CREATE TABLE registry.series_metadata (
     total_episodes SMALLINT,
     avg_runtime SMALLINT,
     genres TEXT[],
+    synopsis TEXT,
     platform VARCHAR(50),
     status VARCHAR(50) NOT NULL DEFAULT 'Returning' CHECK (status IN ('Returning', 'Ended', 'Cancelled', 'TBD')),
     seasons_pre_log SMALLINT NOT NULL DEFAULT 0 CONSTRAINT seasons_pre_log_check CHECK (seasons_pre_log >= 0),
@@ -104,7 +104,6 @@ CREATE TABLE registry.series_metadata (
 -- ║                address, like /abc123.jpg. The picture itself ║
 -- ║                is never stored.                              ║
 -- ╚══════════════════════════════════════════════════════════════╝
-
 CREATE TABLE registry.movie_metadata ( 
     movie_id SERIAL PRIMARY KEY,
     movie_code VARCHAR(20) UNIQUE NOT NULL,
@@ -114,6 +113,7 @@ CREATE TABLE registry.movie_metadata (
     director TEXT NULL,
     runtime_mins SMALLINT,
     genres TEXT[],
+    synopsis TEXT,
     tmdb_id INTEGER UNIQUE NOT NULL,
     log_status VARCHAR(20) NOT NULL DEFAULT 'Backlog' CHECK (log_status IN ('Backlog', 'Logged')),
     watched_pre_log BOOLEAN NOT NULL DEFAULT FALSE,
@@ -143,7 +143,6 @@ CREATE TABLE registry.movie_metadata (
 -- ║                the season is Finished. Deleted rows are      ║
 -- ║                copied to the recycle bin.                    ║
 -- ╚══════════════════════════════════════════════════════════════╝
-
 CREATE TABLE watchlogs.series_log (
     log_id SERIAL PRIMARY KEY,
     series_id INTEGER NOT NULL REFERENCES registry.series_metadata(series_id) ON UPDATE CASCADE ON DELETE RESTRICT,
@@ -187,7 +186,6 @@ CREATE TABLE watchlogs.series_log (
 -- ║                unless the movie is Finished. Deleted rows    ║
 -- ║                are copied to the recycle bin.                ║
 -- ╚══════════════════════════════════════════════════════════════╝
-
 CREATE TABLE watchlogs.movie_log (
     log_id SERIAL PRIMARY KEY,
     movie_id INTEGER NOT NULL REFERENCES registry.movie_metadata(movie_id) ON UPDATE CASCADE ON DELETE RESTRICT,
@@ -217,7 +215,6 @@ CREATE TABLE watchlogs.movie_log (
 -- ║  NOTE          The Recovery tools in v_admin_toolbox read    ║
 -- ║                from here.                                    ║
 -- ╚══════════════════════════════════════════════════════════════╝
-
 CREATE TABLE archive.metadata_audit (
     audit_id      BIGSERIAL PRIMARY KEY,
     entity_id     INTEGER NOT NULL,
@@ -238,7 +235,6 @@ CREATE TABLE archive.metadata_audit (
 -- ║  NOTE          The Recovery tools in v_admin_toolbox read    ║
 -- ║                from here.                                    ║
 -- ╚══════════════════════════════════════════════════════════════╝
-
 CREATE TABLE archive.log_audit (
     audit_id      BIGSERIAL PRIMARY KEY,
     log_id        INTEGER NOT NULL,
@@ -263,7 +259,6 @@ CREATE TABLE archive.log_audit (
 -- ║  NOTE          Primary keys and unique columns get an index  ║
 -- ║                automatically, so they are not listed.        ║
 -- ╚══════════════════════════════════════════════════════════════╝
-
 -- Public Schema (dates_table)
 CREATE INDEX idx_dates_year_month ON public.dates_table (date_year, month_num);
 CREATE INDEX idx_dates_day_of_week ON public.dates_table (day_of_week_index);
