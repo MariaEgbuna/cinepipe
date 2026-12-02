@@ -93,238 +93,6 @@ ORDER BY day_of_week_index;
 COMMENT ON VIEW watchlogs.v_binge_patterns IS 'Which days of the week you start your binges';
 
 -- ╔══════════════════════════════════════════════════════════════╗
--- ║  watchlogs.v_rewatch_rating_changes                          ║
--- ║  How your rating changed with each movie rewatch             ║
--- ╠══════════════════════════════════════════════════════════════╣
--- ║  READS FROM    movie_log, movie_metadata                     ║
--- ║  ONE ROW PER   movie rewatch (rated or dropped)              ║
--- ║  SHOWS         old rating (last rated log before), new       ║
--- ║                rating, change, and a verdict                 ║
--- ║  SORTED BY     title, then year released, then rewatch       ║
--- ║                number                                        ║
--- ║  OLD WATCH     Names the log the old rating came from:       ║
--- ║                Original Watch, Rewatch 1, Rewatch 2 and so   ║
--- ║                on, or Not Logged if there is no              ║
--- ║                earlier rated log.                            ║
--- ║  NOTE          Dropped rewatches show up with no new rating  ║
--- ║                and a verdict of "Dropped".                   ║
--- ╚══════════════════════════════════════════════════════════════╝
-CREATE OR REPLACE VIEW watchlogs.v_rewatch_rating_changes AS
-WITH numbered AS (
-    SELECT
-        movie_id,
-        log_id,
-        rating,
-        is_rewatch,
-        -- Is this a rewatch that should appear in the view? (rated or dropped)
-        (is_rewatch IS TRUE AND (rating IS NOT NULL OR watch_status = 'Dropped')) AS is_kept,
-        -- Running count of kept rewatches for this movie, in log order.
-        -- The original watch gets 0, the first kept rewatch gets 1, and so on.
-        COUNT(*) FILTER (
-            WHERE is_rewatch IS TRUE AND (rating IS NOT NULL OR watch_status = 'Dropped')
-        ) OVER (PARTITION BY movie_id ORDER BY log_id) AS rewatch_no
-    FROM watchlogs.movie_log
-)
-SELECT
-    mm.movie_code,
-    mm.title,
-    mm.year_released,
-    r.rewatch_no,
-    CASE
-        -- No earlier rated log at all
-        WHEN prev.log_id IS NULL THEN 'Original (Not Logged)'
-        -- The old rating came from an earlier rewatch: name it by its number
-        WHEN prev.is_rewatch IS TRUE THEN 'Rewatch ' || prev.rewatch_no
-        -- Otherwise it came from the original watch
-        ELSE 'Original Watch'
-    END AS old_watch,
-    prev.rating AS old_rating,
-    r.rating AS new_rating,
-    ROUND((r.rating - prev.rating)::NUMERIC, 1) AS change,
-    CASE
-        -- A kept rewatch with no rating can only be a dropped one
-        WHEN r.rating IS NULL THEN 'Dropped'
-        WHEN prev.rating IS NULL THEN 'No Rating To Compare'
-        WHEN r.rating > prev.rating THEN 'Went Up'
-        WHEN r.rating < prev.rating THEN 'Went Down'
-        ELSE 'No Change'
-    END AS verdict
-FROM numbered r
-INNER JOIN registry.movie_metadata mm ON mm.movie_id = r.movie_id
--- For each row, find the most recent earlier log of the same movie that has a rating
-LEFT JOIN LATERAL (
-    SELECT p.log_id, p.rating, p.is_rewatch, p.rewatch_no
-    FROM numbered p
-    WHERE p.movie_id = r.movie_id
-      AND p.log_id < r.log_id
-      AND p.rating IS NOT NULL
-    ORDER BY p.log_id DESC
-    LIMIT 1
-) prev ON TRUE
--- Show only the kept rewatches (the original watches were only needed for lookback)
-WHERE r.is_kept
--- Default sort: title A to Z, then year (remakes), then rewatch order
-ORDER BY mm.title, mm.year_released, r.rewatch_no;
-
-COMMENT ON VIEW watchlogs.v_rewatch_rating_changes IS 'How your rating changed with each movie rewatch, including dropped rewatches';
-
--- ╔══════════════════════════════════════════════════════════════╗
--- ║  watchlogs.v_season_rating_changes                           ║
--- ║  How your rating changed with each rewatch of a season       ║
--- ╠══════════════════════════════════════════════════════════════╣
--- ║  READS FROM    series_log, series_metadata                   ║
--- ║  ONE ROW PER   season rewatch (rated or dropped)             ║
--- ║  SHOWS         old rating (last rated log before), new       ║
--- ║                rating, change, and a verdict                 ║
--- ║  SORTED BY     title, then season number, then rewatch       ║
--- ║                number                                        ║
--- ║  OLD WATCH     Names the log the old rating came from:       ║
--- ║                Original Watch, Rewatch 1, Rewatch 2 and so   ║
--- ║                on, or Original (Not Logged) if the season    ║
--- ║                was watched before logging started.           ║
--- ║  NOTE          Each season is tracked on its own, so Season 1║
--- ║                is never mixed with Season 2. Dropped         ║
--- ║                rewatches show up with no new rating and a    ║
--- ║                verdict of "Dropped".                         ║
--- ╚══════════════════════════════════════════════════════════════╝
-CREATE OR REPLACE VIEW watchlogs.v_rewatch_rating_changes AS
-WITH numbered AS (
-    SELECT
-        movie_id,
-        log_id,
-        rating,
-        is_rewatch,
-        -- Is this a rewatch that should appear in the view? (rated or dropped)
-        (is_rewatch IS TRUE AND (rating IS NOT NULL OR watch_status = 'Dropped')) AS is_kept,
-        -- Running count of kept rewatches for this movie, in log order.
-        -- The original watch gets 0, the first kept rewatch gets 1, and so on.
-        COUNT(*) FILTER (
-            WHERE is_rewatch IS TRUE AND (rating IS NOT NULL OR watch_status = 'Dropped')
-        ) OVER (PARTITION BY movie_id ORDER BY log_id) AS rewatch_no
-    FROM watchlogs.movie_log
-)
-SELECT
-    mm.movie_code,
-    mm.title,
-    mm.year_released,
-    r.rewatch_no,
-    CASE
-        -- No earlier rated log at all
-        WHEN prev.log_id IS NULL THEN 'Not Logged'
-        -- The old rating came from an earlier rewatch: name it by its number
-        WHEN prev.is_rewatch IS TRUE THEN 'Rewatch ' || prev.rewatch_no
-        -- Otherwise it came from the original watch
-        ELSE 'First Watch'
-    END AS old_watch,
-    prev.rating AS old_rating,
-    r.rating AS new_rating,
-    ROUND((r.rating - prev.rating)::NUMERIC, 1) AS change,
-    CASE
-        -- A kept rewatch with no rating can only be a dropped one
-        WHEN r.rating IS NULL THEN 'Dropped'
-        WHEN prev.rating IS NULL THEN 'No Rating To Compare'
-        WHEN r.rating > prev.rating THEN 'Went Up'
-        WHEN r.rating < prev.rating THEN 'Went Down'
-        ELSE 'No Change'
-    END AS verdict
-FROM numbered r
-INNER JOIN registry.movie_metadata mm ON mm.movie_id = r.movie_id
--- For each row, find the most recent earlier log of the same movie that has a rating
-LEFT JOIN LATERAL (
-    SELECT p.log_id, p.rating, p.is_rewatch, p.rewatch_no
-    FROM numbered p
-    WHERE p.movie_id = r.movie_id
-      AND p.log_id < r.log_id
-      AND p.rating IS NOT NULL
-    ORDER BY p.log_id DESC
-    LIMIT 1
-) prev ON TRUE
--- Show only the kept rewatches (the original watches were only needed for lookback)
-WHERE r.is_kept
--- Default sort: title A to Z, then year (remakes), then rewatch order
-ORDER BY mm.title, mm.year_released, r.rewatch_no;
-
-COMMENT ON VIEW watchlogs.v_season_rating_changes IS 'How your rating changed with each rewatch of a season, including dropped rewatches';
-
--- ╔══════════════════════════════════════════════════════════════╗
--- ║  watchlogs.v_series_rating_changes                           ║
--- ║  Did you like a series more or less after rewatching it?     ║
--- ╠══════════════════════════════════════════════════════════════╣
--- ║  READS FROM    v_season_rating_changes                       ║
--- ║  ONE ROW PER   series                                        ║
--- ║  SHOWS         seasons compared, old and new average, change,║
--- ║                verdict                                       ║
--- ║  SORTED BY     title                                         ║
--- ║  NOTE          Create v_season_rating_changes first. For each║
--- ║                season it compares the rating before your     ║
--- ║                first rated rewatch with your latest rated    ║
--- ║                rewatch. Dropped rewatches are ignored. A     ║
--- ║                season is skipped unless it has two real      ║
--- ║                ratings to compare.                           ║
--- ╚══════════════════════════════════════════════════════════════╝
-CREATE OR REPLACE VIEW watchlogs.v_series_rating_changes AS
-WITH rated AS (
-    -- Keep only rewatches that have a rating (this removes dropped ones)
-    SELECT
-        series_code,
-        title,
-        season_no,
-        -- Pull the number back out of the "Rewatch 3" text, so we can sort by a real number
-        SUBSTRING(rewatch FROM '[0-9]+')::INT AS rewatch_no,
-        old_rating,
-        new_rating
-    FROM watchlogs.v_season_rating_changes
-    WHERE new_rating IS NOT NULL
-),
-compared AS (
-    -- One row per season: starting rating and latest rating
-    SELECT
-        series_code,
-        title,
-        -- Rating before the first rated rewatch; if none (pre-log season),
-        -- use the first rated rewatch itself as the starting point
-        COALESCE(
-            (ARRAY_AGG(old_rating ORDER BY rewatch_no))[1],
-            (ARRAY_AGG(new_rating ORDER BY rewatch_no))[1]
-        ) AS old_rating,
-        -- Latest rated rewatch
-        (ARRAY_AGG(new_rating ORDER BY rewatch_no DESC))[1] AS new_rating
-    FROM rated
-    GROUP BY series_code, title, season_no
-    -- Keep a season only if there are two real ratings to compare:
-    -- either an earlier rating exists, or there are 2+ rated rewatches
-    HAVING COUNT(*) > 1
-        OR (ARRAY_AGG(old_rating ORDER BY rewatch_no))[1] IS NOT NULL
-),
-averages AS (
-    -- Average across the compared seasons of each series
-    SELECT
-        series_code,
-        title,
-        COUNT(*) AS seasons_compared,
-        ROUND(AVG(old_rating), 1) AS old_avg,
-        ROUND(AVG(new_rating), 1) AS new_avg
-    FROM compared
-    GROUP BY series_code, title
-)
-SELECT
-    series_code,
-    title,
-    seasons_compared,
-    old_avg,
-    new_avg,
-    new_avg - old_avg AS change,
-    CASE
-        WHEN new_avg > old_avg THEN 'Went Up'
-        WHEN new_avg < old_avg THEN 'Went Down'
-        ELSE 'No Change'
-    END AS verdict
-FROM averages
-ORDER BY title;
-
-COMMENT ON VIEW watchlogs.v_series_rating_changes IS 'Did you like a series more or less after rewatching it?';
-
--- ╔══════════════════════════════════════════════════════════════╗
 -- ║  watchlogs.v_series_watchlist                                ║
 -- ║  Seasons you are in the middle of right now                  ║
 -- ╠══════════════════════════════════════════════════════════════╣
@@ -332,10 +100,10 @@ COMMENT ON VIEW watchlogs.v_series_rating_changes IS 'Did you like a series more
 -- ║  ONE ROW PER   season that is Ongoing or On-Hold (its latest ║
 -- ║                log)                                          ║
 -- ║  SHOWS         episodes watched, season size, percent        ║
--- ║                complete, device                              ║
+-- ║                complete, device, poster path, synopsis       ║
 -- ║  NOTE          Sorted by percent complete, highest first.    ║
 -- ╚══════════════════════════════════════════════════════════════╝
-CREATE OR REPLACE VIEW watchlogs.v_series_watchlist AS
+CREATE VIEW watchlogs.v_series_watchlist AS
 WITH ranked_logs AS (
     SELECT 
         sl.log_id,
@@ -361,7 +129,9 @@ SELECT
     rl.episodes_watched,
     rl.total_episodes AS season_episodes,
     rl.device, 
-    ROUND( ( (rl.episodes_watched::NUMERIC / NULLIF(rl.total_episodes, 0)::NUMERIC) * 100), 1 ) AS season_percent_complete
+    ROUND( ( (rl.episodes_watched::NUMERIC / NULLIF(rl.total_episodes, 0)::NUMERIC) * 100), 1 ) AS season_percent_complete,
+    sm.poster_path,
+    sm.synopsis
 FROM registry.series_metadata sm
 JOIN ranked_logs rl ON sm.series_id = rl.series_id
 WHERE rl.rn = 1
@@ -376,9 +146,9 @@ COMMENT ON VIEW watchlogs.v_series_watchlist IS 'Seasons you are in the middle o
 -- ║  READS FROM    movie_log, movie_metadata                     ║
 -- ║  ONE ROW PER   movie log marked Ongoing                      ║
 -- ║  SHOWS         title, dates, rating, rewatch flag, watch     ║
--- ║                status, device                                ║
+-- ║                status, device, poster path, synopsis         ║
 -- ╚══════════════════════════════════════════════════════════════╝
-CREATE OR REPLACE VIEW watchlogs.v_movie_watchlist AS
+CREATE VIEW watchlogs.v_movie_watchlist AS
 SELECT
     ml.log_id,
     ml.movie_id,
@@ -388,7 +158,9 @@ SELECT
     ml.rating,
     ml.is_rewatch,
     ml.watch_status,
-    ml.device
+    ml.device,
+    mm.poster_path,
+    mm.synopsis
 FROM watchlogs.movie_log AS ml
 INNER JOIN registry.movie_metadata AS mm ON ml.movie_id = mm.movie_id
 WHERE ml.watch_status = 'Ongoing';
@@ -401,22 +173,25 @@ COMMENT ON VIEW watchlogs.v_movie_watchlist IS 'Movies you are watching right no
 -- ╠══════════════════════════════════════════════════════════════╣
 -- ║  READS FROM    movie_metadata, movie_log                     ║
 -- ║  ONE ROW PER   movie                                         ║
--- ║  SHOWS         runtime, log status, watch status             ║
+-- ║  SHOWS         runtime, log status, watch status, poster path║
+-- ║                synopsis                                      ║
 -- ║  NOTE          Movies with no logs show Pending. With several║
 -- ║                logs, the status shown is the one that sorts  ║
 -- ║                last alphabetically, not the newest.          ║
 -- ╚══════════════════════════════════════════════════════════════╝
-CREATE OR REPLACE VIEW registry.v_movie_status AS
+CREATE VIEW registry.v_movie_status AS
 SELECT 
     mm.movie_id,
     movie_code,
     title,
     runtime_mins,
     log_status,
-    COALESCE(MAX(ml.watch_status), 'Pending') AS watch_status
+    COALESCE(MAX(ml.watch_status), 'Pending') AS watch_status,
+    mm.poster_path,
+    mm.synopsis
 FROM registry.movie_metadata mm
 LEFT JOIN watchlogs.movie_log ml ON mm.movie_id = ml.movie_id
-GROUP BY mm.movie_id, movie_code, title, runtime_mins, log_status
+GROUP BY mm.movie_id, movie_code, title, runtime_mins, log_status, mm.poster_path, mm.synopsis
 ORDER BY mm.title;
 
 COMMENT ON VIEW registry.v_movie_status IS 'Where every movie stands in your watch progress';
@@ -429,11 +204,12 @@ COMMENT ON VIEW registry.v_movie_status IS 'Where every movie stands in your wat
 -- ║  ONE ROW PER   series                                        ║
 -- ║  SHOWS         progress like 3 / 5, and a status: Watching,  ║
 -- ║                Rewatching, Caught Up, Finished, Dropped,     ║
--- ║                Pending or Not Started                        ║
+-- ║                Pending or Not Started. Also poster path and  ║
+-- ║                synopsis.                                     ║
 -- ║  NOTE          Seasons you watched before you started logging║
 -- ║                count toward progress.                        ║
 -- ╚══════════════════════════════════════════════════════════════╝
-CREATE OR REPLACE VIEW registry.v_series_status AS
+CREATE VIEW registry.v_series_status AS
 WITH series_agg AS (
     SELECT
         sm.series_id,
@@ -442,6 +218,8 @@ WITH series_agg AS (
         sm.total_seasons,
         sm.platform,
         sm.status,
+        sm.poster_path,
+        sm.synopsis,
         -- Calculate total seasons finished (Legacy + Logged)
         GREATEST(
             sm.seasons_pre_log::INTEGER,
@@ -453,7 +231,7 @@ WITH series_agg AS (
         BOOL_OR(sl.watch_status = 'Dropped') AS dropped
     FROM registry.series_metadata sm
     LEFT JOIN watchlogs.series_log sl ON sm.series_id = sl.series_id
-    GROUP BY sm.series_id, sm.series_code, sm.title, sm.total_seasons, sm.seasons_pre_log, sm.platform
+    GROUP BY sm.series_id, sm.series_code, sm.title, sm.total_seasons, sm.seasons_pre_log, sm.platform, sm.poster_path, sm.synopsis
 )
 SELECT
     series_id,
@@ -469,60 +247,13 @@ SELECT
         WHEN dropped THEN 'Dropped'
         WHEN seasons_completed > 0 AND seasons_completed < total_seasons THEN 'Pending'
         ELSE 'Not Started'
-    END AS watch_status
+    END AS watch_status,
+    poster_path,
+    synopsis
 FROM series_agg
 ORDER BY title;
 
 COMMENT ON VIEW registry.v_series_status IS 'Where every series stands, from Not Started to Finished';
-
--- ╔══════════════════════════════════════════════════════════════╗
--- ║  watchlogs.v_legacy_lifetime_wrapped                         ║
--- ║  Lifetime totals for movies and series side by side          ║
--- ╠══════════════════════════════════════════════════════════════╣
--- ║  READS FROM    movie_log, movie_metadata, series_log,        ║
--- ║                series_metadata                               ║
--- ║  ONE ROW PER   media type (Movies or Series)                 ║
--- ║  SHOWS         unique titles, total logs, rewatches, hours   ║
--- ║                watched, share of total time                  ║
--- ║  NOTE          Hours count Finished logs only. Series hours  ║
--- ║                are episodes times average episode length.    ║
--- ╚══════════════════════════════════════════════════════════════╝
-CREATE OR REPLACE VIEW watchlogs.v_legacy_lifetime_wrapped AS
-WITH combined AS (
-    SELECT 
-        'Series'::TEXT AS media_type,
-        COUNT(sl.log_id) AS total_logged,
-        COUNT(DISTINCT sl.series_id) AS unique_watch,
-        SUM(sl.is_rewatch::INTEGER) AS rewatches,
-        SUM(CASE 
-            WHEN sl.watch_status = 'Finished' THEN (sl.total_episodes * sm.avg_runtime)
-            ELSE 0 
-        END) AS total_mins
-    FROM watchlogs.series_log sl
-    INNER JOIN registry.series_metadata sm ON sl.series_id = sm.series_id
-    UNION ALL
-    SELECT 
-        'Movies'::TEXT AS media_type,
-        COUNT(ml.log_id) AS total_logged,
-        COUNT(DISTINCT ml.movie_id) AS unique_watch,
-        SUM(ml.is_rewatch::INTEGER) AS rewatches,
-        SUM(CASE 
-            WHEN ml.watch_status = 'Finished' THEN mm.runtime_mins 
-            ELSE 0 
-        END) AS total_mins
-    FROM watchlogs.movie_log ml
-    INNER JOIN registry.movie_metadata mm ON ml.movie_id = mm.movie_id
-)
-SELECT 
-    media_type,
-    unique_watch,
-    total_logged,
-    rewatches,
-    ROUND((total_mins::NUMERIC / 60.0), 1) AS hours,
-    ROUND((total_mins::NUMERIC * 100.0) / NULLIF(SUM(total_mins) OVER (), 0), 1) AS time_share_pct
-FROM combined;
-
-COMMENT ON VIEW watchlogs.v_legacy_lifetime_wrapped IS 'Lifetime totals for movies and series side by side';
 
 -- ╔══════════════════════════════════════════════════════════════╗
 -- ║  registry.v_admin_toolbox                                    ║
