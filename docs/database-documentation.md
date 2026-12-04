@@ -291,14 +291,14 @@ A view is a saved question that always shows fresh answers. Most live in `watchl
 
 These three views answer one question: did I like it more or less the next time?
 
-**v_season_rating_changes** has one row per rewatch of a season. **v_rewatch_rating_changes** does the same for movies. Both show the rewatch number, where the old rating came from, the old and new rating, the change and a verdict. Only rewatches that are rated or Dropped appear. The old rating is always the most recent earlier log of that season (or movie) that has a rating, so a dropped log in between is skipped.
+**v_season_rating_changes** has one row per rewatch of a season. **v_rewatch_rating_changes** does the same for movies. Both show the rewatch number (`rewatch`, like `Rewatch 1`, for seasons and `rewatch_no` for movies), where the old rating came from, the old and new rating, the change and a verdict. Only rewatches that are rated or Dropped appear. The old rating is always the most recent earlier log of that season (or movie) that has a rating, so a dropped log in between is skipped.
 
 | `old_watch` value | Meaning |
 |---|---|
-| Original Watch | The old rating came from my first logged watch (not a rewatch) |
+| First Watch | The old rating came from my first logged watch (not a rewatch) |
 | Rewatch 1, Rewatch 2, ... | The old rating came from that numbered rewatch |
-| Original (Not Logged) | There is no earlier rated log. For a series this means a season within `seasons_pre_log`. For a movie it applies to any rewatch with no earlier rated log |
-| None | Series only: no earlier log, and the season is above `seasons_pre_log`. This points to a gap in the data |
+| Not Logged | There is no earlier rated log. For a series this means a season within `seasons_pre_log`. For a movie it applies to any rewatch with no earlier rated log |
+| No Log | Series only: no earlier log, and the season is above `seasons_pre_log`. This points to a gap in the data |
 
 | `verdict` value | Meaning |
 |---|---|
@@ -310,10 +310,10 @@ Rewatch numbers count only the rewatches that appear in the view. An unrated Ong
 
 Example: Bob's Burgers Season 1 (seasons 1 to 14 were watched before logging started).
 
-| series_code | season_no | rewatch_no | old_watch | old_rating | new_rating | change | verdict |
+| series_code | season_no | rewatch | old_watch | old_rating | new_rating | change | verdict |
 |---|---|---|---|---|---|---|---|
-| BOB-11 | 1 | 1 | Original (Not Logged) | | 8.0 | | No Rating To Compare |
-| BOB-11 | 1 | 2 | Rewatch 1 | 8.0 | 9.5 | 1.5 | Went Up |
+| BOB-11 | 1 | Rewatch 1 | Not Logged | | 8.0 | | No Rating To Compare |
+| BOB-11 | 1 | Rewatch 2 | Rewatch 1 | 8.0 | 9.5 | 1.5 | Went Up |
 
 Rows are sorted by title, then season (or year for movies), then rewatch number.
 
@@ -379,7 +379,7 @@ The SQL is split into five files, and the first four must be run in this order.
 | `sql/1-tables.sql` | Schemas, tables and indexes |
 | `sql/2-procedures.sql` | The six procedures |
 | `sql/3-triggers.sql` | All trigger functions and triggers, plus a one-time backfill of `latest_log_id` |
-| `sql/4-views.sql` | All nine views. `v_season_rating_changes` comes before `v_series_rating_changes` |
+| `sql/4-views.sql` | All eleven views. `v_season_rating_changes` comes before `v_series_rating_changes` |
 | `sql/5-sample-data.sql` | Optional. A small sample library for an empty database. It stops by itself if any series or movie already exists |
 
 ---
@@ -392,8 +392,8 @@ I keep the local database as the one I log into, and a second copy on Supabase. 
 
 ## 11. Known quirks
 
-- **Seasons watched before logging count as rewatches.** The trigger flags any season within `seasons_pre_log` as a rewatch, even on its first logged watch. That is why such a log appears in the rating-change views, labelled Original (Not Logged).
-- **Movies have no pre-log marker.** A movie rewatched with no earlier rated log is labelled Original (Not Logged), even if the original was logged but dropped.
+- **Seasons watched before logging count as rewatches.** The trigger flags any season within `seasons_pre_log` as a rewatch, even on its first logged watch. That is why such a log appears in the rating-change views, labelled Not Logged.
+- **Movies have no pre-log marker.** A movie rewatched with no earlier rated log is labelled Not Logged, even if the original was logged but dropped.
 - **`seasons_pre_log` is a single number.** It assumes the pre-log seasons are always 1 to N. Skipped seasons cannot be described.
 - **Rating-change views need ratings.** An unrated Ongoing rewatch does not appear until it is rated or dropped.
 - **v_movie_status with several logs.** The watch status shown is the one that sorts last alphabetically, not the newest.
