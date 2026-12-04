@@ -56,10 +56,10 @@ To set it up, run files 1 to 4 in order, because each one depends on the one bef
 
 That last one is my favourite. This is Season 1 of Bob's Burgers. I watched it before I started logging, so the first row has nothing to compare against. The second row compares itself with the first.
 
-| series_code | season_no | rewatch_no | old_watch | old_rating | new_rating | change | verdict |
+| series_code | season_no | rewatch | old_watch | old_rating | new_rating | change | verdict |
 |---|---|---|---|---|---|---|---|
-| BOB-11 | 1 | 1 | Original (Not Logged) | | 8.0 | | No Rating To Compare |
-| BOB-11 | 1 | 2 | Rewatch 1 | 8.0 | 9.5 | 1.5 | Went Up |
+| BOB-11 | 1 | Rewatch 1 | Not Logged | | 8.0 | | No Rating To Compare |
+| BOB-11 | 1 | Rewatch 2 | Rewatch 1 | 8.0 | 9.5 | 1.5 | Went Up |
 
 **Python.** The three scripts in `py/` talk to the TMDB API. They read the database login from the standard PostgreSQL environment variables (`PGDATABASE`, `PGUSER`, `PGPASSWORD`, `PGHOST`, `PGPORT`) and the TMDB key from `TMDB_API_KEY`, so nothing private is in the code.
 
