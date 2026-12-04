@@ -107,7 +107,7 @@ The second call has a different start date, so it creates a new log. The trigger
 SELECT * FROM watchlogs.v_season_rating_changes;
 ```
 
-You should get one row: rewatch 1, old watch `Original Watch`, old rating 8.0, new rating 9.0, change 1.0, verdict `Went Up`.
+You should get one row: rewatch 1, old watch `First Watch`, old rating 8.0, new rating 9.0, change 1.0, verdict `Went Up`.
 
 **Test 4: Audit logging, and cleaning up**
 
