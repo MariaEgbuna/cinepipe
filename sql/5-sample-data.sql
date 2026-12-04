@@ -77,26 +77,26 @@ CALL registry.add_metadata('Series', 'Severance', 2022, 'US', 'Apple TV+', 50,
 --              genres, tmdb id, watched_pre_log)
 -- ------------------------------------------------------------
 CALL registry.add_metadata('Movie', 'Inception', 2010, 'US', 'Christopher Nolan', 148,
-     ARRAY['Action', 'Science Fiction', 'Adventure'], 27205, false);
+     ARRAY['Action', 'Science Fiction', 'Adventure'], 27205, p_watched_pre_log => false);
 
 CALL registry.add_metadata('Movie', 'Inglourious Basterds', 2009, 'US', 'Quentin Tarantino', 153,
-     ARRAY['Drama', 'Thriller', 'War'], 16869, false);
+     ARRAY['Drama', 'Thriller', 'War'], 16869, p_watched_pre_log => false);
 
 CALL registry.add_metadata('Movie', 'Jurassic Park', 1993, 'US', 'Steven Spielberg', 127,
-     ARRAY['Adventure', 'Science Fiction'], 329, true);
+     ARRAY['Adventure', 'Science Fiction'], 329, p_watched_pre_log => true);
 
 CALL registry.add_metadata('Movie', 'Parasite', 2019, 'KR', 'Bong Joon Ho', 133,
-     ARRAY['Comedy', 'Thriller', 'Drama'], 496243), true;
+     ARRAY['Comedy', 'Thriller', 'Drama'], 496243, p_watched_pre_log => true);
 
 CALL registry.add_metadata('Movie', 'Morbius', 2022, 'US', 'Daniel Espinosa', 104,
-     ARRAY['Action', 'Fantasy', 'Science Fiction'], 526896, false);
+     ARRAY['Action', 'Fantasy', 'Science Fiction'], 526896, p_watched_pre_log => false);
 
 CALL registry.add_metadata('Movie', 'Dune', 2021, 'US', 'Denis Villeneuve', 155,
-     ARRAY['Science Fiction', 'Adventure'], 438631, false);
+     ARRAY['Science Fiction', 'Adventure'], 438631, p_watched_pre_log => false);
 
 -- Never logged, so it stays in the backlog
 CALL registry.add_metadata('Movie', 'Everything Everywhere All at Once', 2022, 'US', 'Daniel Kwan', 139,
-     ARRAY['Action', 'Adventure', 'Science Fiction'], 545611, false);
+     ARRAY['Action', 'Adventure', 'Science Fiction'], 545611, p_watched_pre_log => false);
 
 
 -- ------------------------------------------------------------
