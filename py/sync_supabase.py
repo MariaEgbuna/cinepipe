@@ -314,6 +314,10 @@ def sync_table(local_conn, supabase_conn, table_config):
             return
 
         upsert_sql = build_upsert_sql(target_table, columns, pk_columns)
+
+        # Tell the log trigger on Supabase this is a copy, so it keeps the
+        # rewatch flag exactly as it was sent. Lasts until the commit below.
+        supabase_cur.execute("SELECT set_config('cinepipe.syncing', 'on', true);")
         watermark_idx = columns.index(watermark_column)
 
         for row_data in rows:

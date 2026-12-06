@@ -283,6 +283,11 @@ WHERE sm.series_id = sub.series_id;
 -- ║                rewatches even on their first logged watch,   ║
 -- ║                so the rating views show them as (Not Logged).║ 
 -- ║				The same goes for a movie with watched_pre_log║
+-- ║  SYNC          The sync script sets cinepipe.syncing to on   ║
+-- ║                for its own transaction. While it is on, the  ║
+-- ║                rewatch flag is not worked out again, so a    ║
+-- ║                copied row keeps the flag it has in the source║
+-- ║                database.                                     ║
 -- ╚══════════════════════════════════════════════════════════════╝
 CREATE OR REPLACE FUNCTION watchlogs.fn_process_log_entry()
 RETURNS trigger AS $$
@@ -291,6 +296,8 @@ DECLARE
     v_max_seasons INT;
     v_pre_log INT;
     v_movie_pre_log BOOLEAN := FALSE;
+    -- On while sync_supabase.py copies rows in (see the SYNC note above)
+    v_syncing BOOLEAN := COALESCE(current_setting('cinepipe.syncing', true), '') = 'on';
 BEGIN
     -- Block future dates
     IF NEW.start_date > v_today THEN
@@ -311,7 +318,7 @@ BEGIN
     END IF;
 
    -- Automatic Rewatch Detection
-		IF (TG_OP = 'INSERT') OR (OLD.watch_status IS DISTINCT FROM NEW.watch_status) THEN
+		IF NOT v_syncing AND ((TG_OP = 'INSERT') OR (OLD.watch_status IS DISTINCT FROM NEW.watch_status)) THEN
 		
 		    IF (NEW.watch_status IN ('Finished', 'Ongoing')) THEN
 		
