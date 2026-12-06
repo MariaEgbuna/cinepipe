@@ -30,7 +30,7 @@ Don't create **ANY** schemas by hand. The first SQL file creates `registry`, `wa
 
 Run the SQL files in this exact order. Each file depends on the one before it, so running them out of order will cause errors.
 
-1. `1-tables.sql`: Creates the three schemas, the calendar table, the catalogue and log tables, constraints, foreign keys, indexes (including the GIN indexes for genres) and the recycle bin tables.
+1. `1-tables.sql`: Creates the three schemas, the calendar table, the catalogue and log tables, constraints, foreign keys, indexes (including the GIN indexes for genres), the recycle bin tables, and `sync_state`, which only the sync script uses.
 2. `2-procedures.sql`: Installs the stored procedures used as the write API.
 3. `3-triggers.sql`: Installs the trigger functions and attaches the triggers (cleaning, checks, status automation, audit logging, timestamps).
 4. `4-views.sql`: Creates the views for lists, statistics and rating changes. `v_season_rating_changes` has to exist before `v_series_rating_changes`, and the file already runs them in that order.
@@ -146,13 +146,15 @@ Once the SQL files are loaded and verified, the database is fully operational. D
 
 ## 6. Optional: The Python Scripts
 
-The three scripts in `py/` fetch information from [TMDB](https://www.themoviedb.org) (The Movie Database), so you need a TMDB API key to use them. The database works fine without them.
+Five of the scripts in `py/` fetch information from [TMDB](https://www.themoviedb.org) (The Movie Database), so you need a TMDB API key to use them. The database works fine without them. The sixth, `sync_supabase.py`, only matters if you keep a second copy of the database online. It is not covered here.
 
 | Script | What it does |
 |---|---|
 | `add_metadata.py` | Looks up a movie or series on TMDB and registers it in the database |
 | `update_series.py` | Refreshes one series already in the database |
 | `update_all.py` | Refreshes every series in the database |
+| `backfill-poster.py` | Saves the poster of every movie and series that has none |
+| `backfill-synopsis.py` | Saves the synopsis of every movie and series that has none |
 
 **What you need**
 
@@ -173,7 +175,7 @@ export PGPASSWORD="your_database_password"
 
 On Windows PowerShell, use `$env:TMDB_API_KEY = "your_tmdb_key"` and `$env:PGPASSWORD = "your_database_password"`.
 
-The scripts also read `PGDATABASE`, `PGUSER`, `PGHOST` and `PGPORT`. If you don't set them, they default to the database `cinepipe`, the user `postgres`, `localhost` and port `5432`. Two of the scripts' error messages point to the author's own setup. A message about `~/.psql_secrets.env` only means `TMDB_API_KEY` isn't set, and a message that mentions `dbctx` only means `PGPASSWORD` isn't set. Setting the variables above fixes both.
+The scripts also read `PGDATABASE`, `PGUSER`, `PGHOST` and `PGPORT`. If you don't set them, they default to the database `cinepipe`, the user `postgres`, `localhost` and port `5432`. Some of the scripts' error messages point to the author's own setup. A message about `~/.psql_secrets.env` only means `TMDB_API_KEY` isn't set, and a message that mentions `dbctx` only means `PGPASSWORD` isn't set. Setting the variables above fixes both.
 
 **Running them**
 
@@ -182,8 +184,12 @@ python3 py/add_metadata.py Series "Bob's Burgers"
 python3 py/add_metadata.py Movie "Inception"
 python3 py/update_series.py "bob"
 python3 py/update_all.py
+python3 py/backfill-poster.py
+python3 py/backfill-synopsis.py
 ```
 
 `add_metadata.py` shows up to 10 matches from TMDB, asks you to pick one, and (for a series) asks how many seasons you watched before logging started. It then shows a summary and asks for a final `y` before saving anything. You can also pass a TMDB id instead of a title. Titles that are already in the database are skipped.
 
 `update_series.py` searches your own database for the title, lets you pick the series, then updates its seasons, episode count and status from TMDB. It never lowers a season count that is already stored, so a number you set by hand is safe.
+
+The two `backfill` scripts look for every title with no poster (or no synopsis), fetch it from TMDB and save it. They need no questions answered, and they refuse to run unless `PGHOST` is `localhost` (or `127.0.0.1`).

@@ -677,7 +677,7 @@ UNION ALL
 SELECT
     'Audit',
     'Drop Procedure Tool',
-    'SELECT proname, ''DROP PROCEDURE '' || oid::regprocedure || '';'' AS drop_procedure FROM pg_proc WHERE proname IN (''series_watch'', ''movie_watch'', ''add_metadata'', ''extend_calendar'', ''remove_metadata'', ''remove_log'');'
+    'SELECT proname, ''DROP PROCEDURE '' || oid::regprocedure || '';'' AS drop_procedure FROM pg_proc WHERE proname IN (''series_watch'', ''movie_watch'', ''add_metadata'', ''set_poster'', ''set_synopsis'', ''extend_calendar'', ''remove_metadata'', ''remove_log'');'
 UNION ALL
 SELECT
     'Audit',
