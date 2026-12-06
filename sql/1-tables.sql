@@ -312,3 +312,20 @@ SELECT setval(pg_get_serial_sequence('registry.series_metadata', 'series_id'), (
 -- For Log Tables
 SELECT setval(pg_get_serial_sequence('watchlogs.series_log', 'log_id'), (SELECT MAX(log_id) FROM watchlogs.series_log));
 SELECT setval(pg_get_serial_sequence('watchlogs.movie_log', 'log_id'), (SELECT MAX(log_id) FROM watchlogs.movie_log));
+
+
+-- ╔══════════════════════════════════════════════════════════════╗
+-- ║  public.sync_state                                           ║
+-- ║  Tracks when each table was last synced                      ║
+-- ╠══════════════════════════════════════════════════════════════╣
+-- ║  STORES        table name and the time it was last synced    ║
+-- ║  USED BY       the weekly sync script from twc-db to         ║
+-- ║                Supabase, to know what is new since the last  ║
+-- ║                run                                           ║
+-- ║  NOTE          Only needs to exist on twc-db, because twc-db ║
+-- ║                is the source of truth.                       ║
+-- ╚══════════════════════════════════════════════════════════════╝
+CREATE TABLE IF NOT EXISTS public.sync_state (
+    table_name  TEXT PRIMARY KEY,
+    last_synced TIMESTAMP NOT NULL DEFAULT '1970-01-01'
+);

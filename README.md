@@ -32,17 +32,21 @@ cinepipe/
 │   ├── 2-procedures.sql
 │   ├── 3-triggers.sql
 │   ├── 4-views.sql
-│   └── 5-sample-data.sql
+│   ├── 5-sample-data.sql
+│   └── cheat-sheet.sql      -- Handy queries to copy from
 ├── py/
 │   ├── add_metadata.py      -- Looks up a title on TMDB and registers it
 │   ├── update_series.py     -- Refreshes one series from TMDB
-│   └── update_all.py        -- Refreshes every series from TMDB
+│   ├── update_all.py        -- Refreshes every series from TMDB
+│   ├── backfill-poster.py   -- Fills in missing posters from TMDB
+│   ├── backfill-synopsis.py -- Fills in missing synopses from TMDB
+│   └── sync_supabase.py     -- Copies new and changed rows to Supabase
 ├── docs/
 ├── images/
 └── README.md
 ```
 
-To set it up, run files 1 to 4 in order, because each one depends on the one before it. File 5 is optional: a small sample library for an empty database. The [setup guide](docs/getting-started.md) has the details.
+To set it up, run files 1 to 4 in order, because each one depends on the one before it. File 5 is optional: a small sample library for an empty database. `cheat-sheet.sql` is not part of the setup, so don't run it from top to bottom. The [setup guide](docs/getting-started.md) has the details.
 
 * * *
 
@@ -61,9 +65,9 @@ That last one is my favourite. This is Season 1 of Bob's Burgers. I watched it b
 | BOB-11 | 1 | Rewatch 1 | Not Logged | | 8.0 | | No Rating To Compare |
 | BOB-11 | 1 | Rewatch 2 | Rewatch 1 | 8.0 | 9.5 | 1.5 | Went Up |
 
-**Python.** The three scripts in `py/` talk to the TMDB API. They read the database login from the standard PostgreSQL environment variables (`PGDATABASE`, `PGUSER`, `PGPASSWORD`, `PGHOST`, `PGPORT`) and the TMDB key from `TMDB_API_KEY`, so nothing private is in the code.
+**Python.** The scripts in `py/` talk to the TMDB API, except `sync_supabase.py`, which only moves data between my two databases. They read the database login from the standard PostgreSQL environment variables (`PGDATABASE`, `PGUSER`, `PGPASSWORD`, `PGHOST`, `PGPORT`) and the TMDB key from `TMDB_API_KEY`, so nothing private is in the code.
 
-**Two copies.** The database lives in two places: a local copy that I log into, and an online Supabase mirror. The tooling that keeps them in sync is specific to my setup, so it isn't in this repo.
+**Two copies.** The database lives in two places: a local copy that I log into, and an online Supabase mirror. `py/sync_supabase.py` copies new and changed rows across, so I only log on the local copy. The backups and the schedule around it are specific to my machine, so they aren't in this repo.
 
 * * *
 
@@ -85,4 +89,3 @@ That last one is my favourite. This is Season 1 of Bob's Burgers. I watched it b
 - **Scripting:** Python 3
 - **External API:** TMDB API
 - **Tooling:** DBeaver, VS Code
-- **Visualisation:** Power BI

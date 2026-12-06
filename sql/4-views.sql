@@ -103,9 +103,9 @@ COMMENT ON VIEW watchlogs.v_binge_patterns IS 'Which days of the week you start 
 -- ║  SORTED BY     title, then year released, then rewatch       ║
 -- ║                number                                        ║
 -- ║  OLD WATCH     Names the log the old rating came from:       ║
--- ║                First Watch, Rewatch 1, Rewatch 2 and so   ║
--- ║                on, or Not Logged if there is no              ║
--- ║                earlier rated log.                            ║
+-- ║                First Watch, Rewatch 1, Rewatch 2 and so on,  ║
+-- ║                or Not Logged if there is no earlier rated    ║
+-- ║                log.                                          ║
 -- ║  NOTE          Dropped rewatches show up with no new rating  ║
 -- ║                and a verdict of "Dropped".                   ║
 -- ╚══════════════════════════════════════════════════════════════╝
@@ -170,18 +170,20 @@ COMMENT ON VIEW watchlogs.v_rewatch_rating_changes IS 'How your rating changed w
 
 -- ╔══════════════════════════════════════════════════════════════╗
 -- ║  watchlogs.v_season_rating_changes                           ║
--- ║  How the rating changed with each rewatch of a season        ║
+-- ║  How your rating changed with each rewatch of a season       ║
 -- ╠══════════════════════════════════════════════════════════════╣
 -- ║  READS FROM    series_log, series_metadata                   ║
 -- ║  ONE ROW PER   season rewatch (rated or dropped)             ║
--- ║  SHOWS         old rating (last rated log before), new       ║
+-- ║  SHOWS         the rewatch (Rewatch 1, Rewatch 2 and so on), ║
+-- ║                old rating (last rated log before), new       ║
 -- ║                rating, change, and a verdict                 ║
 -- ║  SORTED BY     title, then season number, then rewatch       ║
 -- ║                number                                        ║
--- ║  OLD WATCH     Names the log the old rating came from: First ║
--- ║                Watch, Rewatch 1, Rewatch 2 and so on. Not    ║
--- ║                Logged means the season was watched before    ║
--- ║                logging started. No Log means a gap.          ║
+-- ║  OLD WATCH     Names the log the old rating came from:       ║
+-- ║                First Watch, Rewatch 1, Rewatch 2 and so on,  ║
+-- ║                or Not Logged if the season was watched before║
+-- ║                logging started, or No Log if there is no     ║
+-- ║                earlier rated log.                            ║
 -- ║  NOTE          Each season is tracked on its own, so Season 1║
 -- ║                is never mixed with Season 2. Dropped         ║
 -- ║                rewatches show up with no new rating and a    ║
@@ -208,6 +210,7 @@ SELECT
     sm.series_code,
     sm.title,
     r.season_no,
+    -- Which rewatch this row is, as text like "Rewatch 2"
     'Rewatch ' || r.rewatch_no AS rewatch,
     CASE
         -- No earlier rated log: was the season watched before logging began?
@@ -248,7 +251,7 @@ WHERE r.is_kept
 -- Default sort: title A to Z, then season, then rewatch order
 ORDER BY sm.title, r.season_no, r.rewatch_no;
 
-COMMENT ON VIEW watchlogs.v_season_rating_changes IS 'How my rating changed with each rewatch of a season, including dropped rewatches';
+COMMENT ON VIEW watchlogs.v_season_rating_changes IS 'How your rating changed with each rewatch of a season, including dropped rewatches';
 
 -- ╔══════════════════════════════════════════════════════════════╗
 -- ║  watchlogs.v_series_rating_changes                           ║
@@ -411,23 +414,31 @@ COMMENT ON VIEW watchlogs.v_movie_watchlist IS 'Movies you are watching right no
 -- ║  ONE ROW PER   movie                                         ║
 -- ║  SHOWS         runtime, log status, watch status, poster path║
 -- ║                synopsis                                      ║
--- ║  NOTE          Movies with no logs show Pending. With several║
--- ║                logs, the status shown is the one that sorts  ║
--- ║                last alphabetically, not the newest.          ║
+-- ║  NOTE          With several logs, the status shown is the    ║
+-- ║                one that sorts last alphabetically, not the   ║
+-- ║                newest. With no logs: Pre-Watched if          ║
+-- ║                pre_watched_log is true, Pending only if      ║
+-- ║                log_status is Backlog and pre_watched_log is  ║
+-- ║                false.                                        ║
 -- ╚══════════════════════════════════════════════════════════════╝
-CREATE VIEW registry.v_movie_status AS
+CREATE OR REPLACE VIEW registry.v_movie_status AS
 SELECT 
     mm.movie_id,
     movie_code,
     title,
     runtime_mins,
     log_status,
-    COALESCE(MAX(ml.watch_status), 'Pending') AS watch_status,
+    CASE
+        WHEN MAX(ml.watch_status) IS NOT NULL THEN MAX(ml.watch_status)
+        WHEN watched_pre_log IS TRUE THEN 'Pre-Watched'
+        WHEN mm.log_status = 'Backlog' AND watched_pre_log IS NOT TRUE THEN 'Pending'
+    END AS watch_status,
     mm.poster_path,
     mm.synopsis
 FROM registry.movie_metadata mm
 LEFT JOIN watchlogs.movie_log ml ON mm.movie_id = ml.movie_id
-GROUP BY mm.movie_id, movie_code, title, runtime_mins, log_status, mm.poster_path, mm.synopsis
+GROUP BY mm.movie_id, movie_code, title, runtime_mins, log_status,
+         mm.watched_pre_log, mm.poster_path, mm.synopsis
 ORDER BY mm.title;
 
 COMMENT ON VIEW registry.v_movie_status IS 'Where every movie stands in your watch progress';
@@ -492,6 +503,32 @@ ORDER BY title;
 COMMENT ON VIEW registry.v_series_status IS 'Where every series stands, from Not Started to Finished';
 
 -- ╔══════════════════════════════════════════════════════════════╗
+-- ║  watchlogs.v_most_rewatched_movies                           ║
+-- ║  Movies ranked by how many times you rewatched them          ║
+-- ╠══════════════════════════════════════════════════════════════╣
+-- ║  READS FROM    movie_metadata, movie_log                     ║
+-- ║  ONE ROW PER   movie with at least one rewatch               ║
+-- ║  SHOWS         rewatch count and average rating              ║
+-- ║  NOTE          The average includes every rated log of the   ║
+-- ║                movie, first watch too. Sorted by rewatch     ║
+-- ║                count, then average.                          ║
+-- ╚══════════════════════════════════════════════════════════════╝
+CREATE OR REPLACE VIEW watchlogs.v_most_rewatched_movies AS
+SELECT
+    mm.movie_code,
+    mm.title,
+    mm.year_released,
+    COUNT(ml.log_id) FILTER (WHERE ml.is_rewatch = TRUE) AS rewatch_count,
+    ROUND(AVG(ml.rating)::NUMERIC, 2) AS avg_rating
+FROM registry.movie_metadata mm
+INNER JOIN watchlogs.movie_log ml ON mm.movie_id = ml.movie_id
+GROUP BY mm.movie_id, mm.movie_code, mm.title, mm.year_released
+HAVING COUNT(ml.log_id) FILTER (WHERE ml.is_rewatch = TRUE) > 0
+ORDER BY rewatch_count DESC, avg_rating DESC;
+
+COMMENT ON VIEW watchlogs.v_most_rewatched_movies IS 'Movies ranked by how many times you rewatched them';
+
+-- ╔══════════════════════════════════════════════════════════════╗
 -- ║  watchlogs.v_legacy_lifetime_wrapped                         ║
 -- ║  Lifetime totals for movies and series side by side          ║
 -- ╠══════════════════════════════════════════════════════════════╣
@@ -539,6 +576,61 @@ SELECT
 FROM combined;
 
 COMMENT ON VIEW watchlogs.v_legacy_lifetime_wrapped IS 'Lifetime totals for movies and series side by side';
+
+-- ╔══════════════════════════════════════════════════════════════╗
+-- ║  watchlogs.v_monthly_movies                                  ║
+-- ║  How many movies you started each month                      ║
+-- ╠══════════════════════════════════════════════════════════════╣
+-- ║  READS FROM    movie_log, dates_table                        ║
+-- ║  ONE ROW PER   month                                         ║
+-- ║  SHOWS         started, finished, dropped and rewatched      ║
+-- ║                counts                                        ║
+-- ║  NOTE          Months with no movies are not listed.         ║
+-- ╚══════════════════════════════════════════════════════════════╝
+CREATE OR REPLACE VIEW watchlogs.v_monthly_movies AS
+SELECT
+    dt.date_year AS year,
+    dt.month_num,
+    dt.month_short,
+    COUNT(ml.log_id) AS total_started,
+    COUNT(ml.log_id) FILTER (WHERE ml.watch_status = 'Finished') AS finished,
+    COUNT(ml.log_id) FILTER (WHERE ml.watch_status = 'Dropped') AS dropped,
+    COUNT(ml.log_id) FILTER (WHERE ml.is_rewatch = TRUE) AS rewatches
+FROM public.dates_table dt
+INNER JOIN watchlogs.movie_log ml ON ml.start_date = dt.date_key
+GROUP BY dt.date_year, dt.month_num, dt.month_short
+ORDER BY dt.date_year, dt.month_num;
+
+COMMENT ON VIEW watchlogs.v_monthly_movies IS 'How many movies you started each month';
+
+-- ╔══════════════════════════════════════════════════════════════╗
+-- ║  watchlogs.v_monthly_series                                  ║
+-- ║  How many series seasons you started each month              ║
+-- ╠══════════════════════════════════════════════════════════════╣
+-- ║  READS FROM    series_log, dates_table                       ║
+-- ║  ONE ROW PER   month                                         ║
+-- ║  SHOWS         series started, seasons watched, finished,    ║
+-- ║                dropped, ongoing, on hold and rewatched       ║
+-- ║  NOTE          Months with no seasons are not listed.        ║
+-- ╚══════════════════════════════════════════════════════════════╝
+CREATE OR REPLACE VIEW watchlogs.v_monthly_series AS
+SELECT
+    dt.date_year AS year,
+    dt.month_num,
+    dt.month_short,
+    COUNT(DISTINCT sl.series_id) AS series_started,
+    COUNT(sl.log_id) AS seasons_watched,
+    COUNT(sl.log_id) FILTER (WHERE sl.watch_status = 'Finished') AS seasons_finished,
+    COUNT(sl.log_id) FILTER (WHERE sl.watch_status = 'Dropped') AS seasons_dropped,
+    COUNT(sl.log_id) FILTER (WHERE sl.watch_status = 'Ongoing') AS seasons_ongoing,
+    COUNT(sl.log_id) FILTER (WHERE sl.watch_status = 'On-Hold') AS seasons_on_hold,
+    COUNT(sl.log_id) FILTER (WHERE sl.is_rewatch = TRUE) AS seasons_rewatched
+FROM public.dates_table dt
+INNER JOIN watchlogs.series_log sl ON sl.start_date = dt.date_key
+GROUP BY dt.date_year, dt.month_num, dt.month_short
+ORDER BY dt.date_year, dt.month_num;
+
+COMMENT ON VIEW watchlogs.v_monthly_series IS 'How many series seasons you started each month';
 
 -- ╔══════════════════════════════════════════════════════════════╗
 -- ║  registry.v_admin_toolbox                                    ║
