@@ -26,7 +26,7 @@ if not DB_PARAMS["password"]:
 def add_media():
     # --- STEP 1: VALIDATE TYPE AND QUERY ---
     if len(sys.argv) < 3:
-        print("Usage: python add_metadata.py <Movie|Series> <Title/ID>")
+        print("Usage: python add_metadata.py <Movie|Series> <Title/ID> [--seen|--new]")
         sys.exit(1)
 
     media_type = sys.argv[1].strip().capitalize()
@@ -35,6 +35,26 @@ def add_media():
     if media_type not in ['Movie', 'Series']:
         print(f"Error: Invalid media type '{media_type}'.")
         sys.exit(1)
+
+    # Optional flag, used for movies only (the add-media command sends it):
+    #   --seen = I watched this before I started logging
+    #   --new  = I have not watched it yet
+    # With a flag, the "have you seen it" question is skipped.
+    # Without one (for example when you run this script by hand), it still asks.
+    extra_args = [a.strip() for a in sys.argv[3:]]
+    unknown = [a for a in extra_args if a not in ('--seen', '--new')]
+    if unknown:
+        print(f"Error: unknown option '{unknown[0]}'. Use --seen or --new.")
+        sys.exit(1)
+    if '--seen' in extra_args and '--new' in extra_args:
+        print("Error: use either --seen or --new, not both.")
+        sys.exit(1)
+
+    seen_flag = None            # None means "no flag given, so ask"
+    if '--seen' in extra_args:
+        seen_flag = True
+    elif '--new' in extra_args:
+        seen_flag = False
 
     # --- STEP 2: TMDB SEARCH ---
     is_id = query.isdigit()
@@ -122,8 +142,13 @@ def add_media():
         crew = d.get('credits', {}).get('crew', [])
         p_extra_info = next((m.get('name') for m in crew if m.get('job') == 'Director'), "Unknown")
 
-        watched_input = input("Confirm you've seen this movie BEFORE you save it [y/N]: ").strip().lower()
-        p_watched_pre_log = watched_input == 'y'
+        if seen_flag is None:
+            # no flag given: ask, same as before
+            watched_input = input("Confirm you've seen this movie BEFORE you save it [y/N]: ").strip().lower()
+            p_watched_pre_log = watched_input == 'y'
+        else:
+            # flag given: use it and skip the question
+            p_watched_pre_log = seen_flag
 
     else:
         p_year = int(d.get('first_air_date', '0000')[:4])
