@@ -3,6 +3,16 @@ import os
 from datetime import datetime
 import psycopg2
 
+# What this script does
+#   Movie watches are logged in the app, so Supabase is where they start.
+#   Each run copies them from Supabase down to the local database (the
+#   backup copy), then sends everything else from local up to Supabase.
+#   Series watches, and the titles themselves, still start locally.
+#
+#   python py/sync_supabase.py            run the sync
+#   python py/sync_supabase.py --check    only compare movie watches on both
+#                                         sides and report. Changes nothing.
+
 # ==============================================================
 # CONFIGURATION
 # ==============================================================
@@ -64,6 +74,8 @@ if not LOCAL_PARAMS["password"] or not SUPABASE_PARAMS["password"]:
 # ==============================================================
 # Order matters: metadata syncs before logs, since a log row
 # references a movie_id or series_id by foreign key.
+# Movie watches are not in this list: they travel the other way,
+# from Supabase to local (see MOVIE_LOG_COLUMNS and copy_movie_logs_down).
 
 SYNC_TABLES = [
     {
@@ -93,18 +105,6 @@ SYNC_TABLES = [
         "watermark_column": "last_updated"
     },
     {
-        "label": "movie_log",
-        "source_table": "watchlogs.movie_log",
-        "target_table": "watchlogs.movie_log",
-        "pk_columns": ["log_id"],
-        "columns": [
-            "log_id", "movie_id", "start_date", "end_date", "days_to_finish",
-            "is_rewatch", "watch_status", "device", "watch_pace", "rating",
-            "score_verdict", "review", "last_updated"
-        ],
-        "watermark_column": "last_updated"
-    },
-    {
         "label": "series_log",
         "source_table": "watchlogs.series_log",
         "target_table": "watchlogs.series_log",
@@ -118,6 +118,23 @@ SYNC_TABLES = [
         "watermark_column": "last_updated"
     }
 ]
+
+
+# ==============================================================
+# MOVIE WATCHES: SUPABASE TO LOCAL
+# ==============================================================
+
+MOVIE_LOG_COLUMNS = [
+    "log_id", "movie_id", "start_date", "end_date", "days_to_finish",
+    "is_rewatch", "watch_status", "device", "watch_pace", "rating",
+    "score_verdict", "review", "last_updated"
+]
+
+# last_updated is left out when comparing, because each side sets its own
+COMPARE_COLUMNS = MOVIE_LOG_COLUMNS[:-1]
+
+DOWN_LOGS = "movie_log_from_supabase"
+DOWN_DELETIONS = "movie_deletions_from_supabase"
 
 
 # ==============================================================
@@ -204,7 +221,9 @@ def sync_metadata_deletions(local_conn, supabase_conn):
 def sync_log_deletions(local_conn, supabase_conn):
     """
     Reads new rows from archive.log_audit since the last watermark,
-    and deletes the matching row (by log_id) on Supabase. Runs BEFORE
+    and deletes the matching series row (by log_id) on Supabase. Movie
+    watches are skipped: those are deleted in the app, and
+    copy_movie_logs_down brings the deletion here. Runs BEFORE
     metadata deletions, so a log row is never left pointing at a
     metadata row that no longer exists.
     """
@@ -223,7 +242,7 @@ def sync_log_deletions(local_conn, supabase_conn):
         local_cur.execute("""
             SELECT log_id, content_type, deleted_at
             FROM archive.log_audit
-            WHERE deleted_at > %s
+            WHERE deleted_at > %s AND content_type = 'series'
             ORDER BY deleted_at ASC;
         """, (watermark,))
         rows = local_cur.fetchall()
@@ -344,6 +363,186 @@ def sync_table(local_conn, supabase_conn, table_config):
         supabase_cur.close()
 
 
+
+# ==============================================================
+# SYNC LOGIC: MOVIE WATCHES, SUPABASE TO LOCAL
+# ==============================================================
+
+def get_watermark(local_cur, label):
+    local_cur.execute(
+        "SELECT last_synced FROM public.sync_state WHERE table_name = %s;",
+        (label,)
+    )
+    result = local_cur.fetchone()
+    return result[0] if result else None
+
+
+def set_watermark(local_cur, label, value):
+    local_cur.execute("""
+        INSERT INTO public.sync_state (table_name, last_synced)
+        VALUES (%s, %s)
+        ON CONFLICT (table_name) DO UPDATE SET last_synced = EXCLUDED.last_synced;
+    """, (label, value))
+
+
+def move_counter_forward(cur, table, key):
+    """
+    Moves a table's id counter up to its highest id, never down. Rows copied
+    in with their own ids do not move the counter, and the next new row
+    would reuse an id that is taken ("duplicate key").
+    """
+    cur.execute(f"SELECT pg_get_serial_sequence('{table}', '{key}');")
+    sequence = cur.fetchone()[0]
+    cur.execute(f"SELECT MAX({key}) FROM {table};")
+    highest = cur.fetchone()[0]
+    if highest is None:
+        return
+    cur.execute(f"SELECT last_value, is_called FROM {sequence};")
+    last_value, is_called = cur.fetchone()
+    if highest > (last_value if is_called else 0):
+        cur.execute("SELECT setval(%s, %s);", (sequence, highest))
+
+
+def copy_movie_logs_down(local_conn, supabase_conn):
+    """
+    Copies movie watches that were added, changed or deleted in the app
+    from Supabase to the local database, keeping the same log ids.
+    Deletions go first. A watch that is on Supabase but missing here (for
+    example one restored from the recycle bin) is copied too. Runs BEFORE
+    the metadata is sent up, because a movie's log_status comes from its
+    watches.
+    """
+    label = "movie_log (Supabase to local)"
+    local_cur = local_conn.cursor()
+    supabase_cur = supabase_conn.cursor()
+
+    try:
+        # --- deletions made in the app
+        supabase_cur.execute("""
+            SELECT MAX(deleted_at) FROM archive.log_audit WHERE content_type = 'movie';
+        """)
+        newest_deletion = supabase_cur.fetchone()[0]
+        deleted_mark = get_watermark(local_cur, DOWN_DELETIONS)
+
+        deleted_ids = []
+        if deleted_mark is None:
+            # First run: deletions before now were made before the switch.
+            # They never need copying down, so start counting from here.
+            set_watermark(
+                local_cur, DOWN_DELETIONS, newest_deletion or datetime(1970, 1, 1)
+            )
+            print(f"[{label}] First run: deletions from now on will be copied down.")
+        else:
+            supabase_cur.execute("""
+                SELECT log_id, deleted_at
+                FROM archive.log_audit
+                WHERE content_type = 'movie' AND deleted_at > %s
+                ORDER BY deleted_at ASC;
+            """, (deleted_mark,))
+            deletions = supabase_cur.fetchall()
+            for log_id, _ in deletions:
+                local_cur.execute(
+                    "DELETE FROM watchlogs.movie_log WHERE log_id = %s;", (log_id,)
+                )
+                deleted_ids.append(log_id)
+            if deletions:
+                set_watermark(local_cur, DOWN_DELETIONS, max(d[1] for d in deletions))
+
+        # --- new and changed watches
+        mark = get_watermark(local_cur, DOWN_LOGS) or datetime(1970, 1, 1)
+        col_list = ", ".join(MOVIE_LOG_COLUMNS)
+        supabase_cur.execute(f"""
+            SELECT {col_list}
+            FROM watchlogs.movie_log
+            WHERE last_updated > %s
+            ORDER BY last_updated ASC;
+        """, (mark,))
+        changed = supabase_cur.fetchall()
+
+        # A watch that is on Supabase but missing here comes too, even if its
+        # last_updated is old. That is how a restored watch arrives.
+        local_cur.execute("SELECT log_id FROM watchlogs.movie_log;")
+        have = {r[0] for r in local_cur.fetchall()}
+        supabase_cur.execute(f"""
+            SELECT {col_list}
+            FROM watchlogs.movie_log
+            WHERE last_updated <= %s;
+        """, (mark,))
+        rows = changed + [r for r in supabase_cur.fetchall() if r[0] not in have]
+
+        if rows:
+            # a copy: keep the rewatch flag exactly as it was sent
+            local_cur.execute("SELECT set_config('cinepipe.syncing', 'on', true);")
+            upsert_sql = build_upsert_sql(
+                "watchlogs.movie_log", MOVIE_LOG_COLUMNS, ["log_id"]
+            )
+            for row_data in rows:
+                local_cur.execute(upsert_sql, row_data)
+            # only the changed ones move the mark, never a restored old one
+            if changed:
+                set_watermark(local_cur, DOWN_LOGS, max(r[-1] for r in changed))
+
+        move_counter_forward(local_cur, "watchlogs.movie_log", "log_id")
+        local_conn.commit()
+
+        # the app adds watches on Supabase, so its counter must stay ahead too
+        move_counter_forward(supabase_cur, "watchlogs.movie_log", "log_id")
+        supabase_conn.commit()
+
+        print(
+            f"[{label}] Copied {len(rows)} watch(es), "
+            f"deleted {len(deleted_ids)} here."
+        )
+
+    except Exception as e:
+        supabase_conn.rollback()
+        local_conn.rollback()
+        print(f"[{label}] Sync FAILED: {e}")
+
+    finally:
+        local_cur.close()
+        supabase_cur.close()
+
+
+def check_movie_logs(local_conn, supabase_conn):
+    """
+    Read-only. Compares the movie watches on both sides and says whether it
+    is safe to treat Supabase as the main copy. Changes nothing.
+    """
+    col_list = ", ".join(COMPARE_COLUMNS)
+    query = f"SELECT {col_list} FROM watchlogs.movie_log ORDER BY log_id;"
+    local_cur = local_conn.cursor()
+    supabase_cur = supabase_conn.cursor()
+    local_cur.execute(query)
+    local_rows = {r[0]: r for r in local_cur.fetchall()}
+    supabase_cur.execute(query)
+    online_rows = {r[0]: r for r in supabase_cur.fetchall()}
+    local_cur.close()
+    supabase_cur.close()
+
+    only_local = sorted(set(local_rows) - set(online_rows))
+    only_online = sorted(set(online_rows) - set(local_rows))
+    different = sorted(
+        i for i in set(local_rows) & set(online_rows) if local_rows[i] != online_rows[i]
+    )
+
+    print(f"Movie watches: {len(local_rows)} local, {len(online_rows)} on Supabase.")
+    print(f"  Only on Supabase (will be copied down): {len(only_online)}")
+    print(f"  Only local (not on Supabase): {len(only_local)} {only_local[:15]}")
+    print(f"  On both, but different: {len(different)} {different[:15]}")
+    for log_id in different[:5]:
+        print(f"    log {log_id}:")
+        for name, here, there in zip(COMPARE_COLUMNS, local_rows[log_id], online_rows[log_id]):
+            if here != there:
+                print(f"      {name}: local {here!r}, Supabase {there!r}")
+
+    if only_local or different:
+        print("NOT READY. Local has watches that Supabase does not, or they differ.")
+        print("Run the old sync first (it sends them up), or tell me about these ids.")
+    else:
+        print("READY. Every local movie watch is on Supabase and matches.")
+
+
 def main():
     try:
         local_conn = psycopg2.connect(**LOCAL_PARAMS)
@@ -358,7 +557,17 @@ def main():
         local_conn.close()
         sys.exit(1)
 
-    # New rows and edits first, metadata before logs
+    if "--check" in sys.argv:
+        check_movie_logs(local_conn, supabase_conn)
+        local_conn.close()
+        supabase_conn.close()
+        return
+
+    # Movie watches first, from Supabase down: the titles' log_status
+    # depends on them, and it is sent up with the metadata below
+    copy_movie_logs_down(local_conn, supabase_conn)
+
+    # New rows and edits, metadata before logs
     for table_config in SYNC_TABLES:
         sync_table(local_conn, supabase_conn, table_config)
 

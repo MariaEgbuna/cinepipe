@@ -175,7 +175,7 @@ For a finished movie, `watch_pace` is `Normal` if it ended the day it started, `
 
 ### Rows copied in by the sync
 
-The sync script sets `cinepipe.syncing` to `on` for one batch of rows, until the batch is saved. While it is on, the trigger skips the rewatch check only, so a copied row keeps the rewatch flag it was sent with. Status, dates, pace, verdict and every check below still run. Without this, the online copy could turn an edited first watch into a rewatch. The updated function must be installed on both databases.
+The sync script sets `cinepipe.syncing` to `on` for one batch of rows, until the batch is saved. It does this on the online copy when it sends rows up, and on the local database when it copies movie watches down. While it is on, the trigger skips the rewatch check only, so a copied row keeps the rewatch flag it was sent with. Status, dates, pace, verdict and every check below still run. Without this, the receiving database could turn an edited first watch into a rewatch. The updated function must be installed on both databases.
 
 ### Checks that reject a save
 

@@ -43,6 +43,10 @@ CALL registry.add_metadata(
 -- LOG A WATCH
 -- ============================================================
 
+-- NOTE: movie watches are logged in the app now. Do not use movie_watch
+-- on the local database: the watch is never sent up, and a later app
+-- watch could be given the same id.
+
 -- Log a Movie (Ongoing)
 CALL watchlogs.movie_watch(
     p_movie_code  => '[XXX-YY]',
