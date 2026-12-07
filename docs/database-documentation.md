@@ -188,10 +188,10 @@ Used only by `sync_supabase.py`. It remembers how far each sync has got, so the 
 
 | Column | Stores |
 |---|---|
-| `table_name` | What was synced: `movie_metadata`, `series_metadata`, `series_log`, `log_deletions` or `metadata_deletions` (copied up), and `movie_log_from_supabase` or `movie_deletions_from_supabase` (copied down) |
+| `table_name` | What was synced: `movie_metadata`, `series_metadata` or `metadata_deletions` (copied up), and `movie_log_from_supabase`, `movie_deletions_from_supabase`, `series_log_from_supabase` or `series_deletions_from_supabase` (copied down). The old `series_log` and `log_deletions` rows are no longer used |
 | `last_synced` | The newest change already copied. A table with no row yet starts from 1970, so its first sync copies everything |
 
-Setting a row back to `1970-01-01` makes the next sync copy that whole table again. For the copied-up tables that overwrites the online rows with the local ones. For `movie_log_from_supabase` it overwrites the local movie watches with the online ones.
+Setting a row back to `1970-01-01` makes the next sync copy that whole table again. For the copied-up tables that overwrites the online rows with the local ones. For `movie_log_from_supabase` and `series_log_from_supabase` it overwrites the local watches with the online ones.
 
 ### Indexes
 
@@ -237,7 +237,7 @@ The full list of 13 triggers and the query to check them is in the [system audit
 
 A flag already set to true is never switched back to false.
 
-**While the sync runs.** `sync_supabase.py` switches the rewatch check off for the rows it copies, so a copied log keeps the flag it has in the source database. It does this by setting `cinepipe.syncing` to `on` for one batch, until that batch is saved. Every other rule still applies, and normal logging is not affected. The switch exists because an edited log arrives on the online copy as an insert. Without it, the trigger would see a later rewatch of the same title there and turn a first watch into a rewatch. The new version of `fn_process_log_entry` has to be installed on both databases for this to work. The same switch is used when movie watches are copied down to the local database.
+**While the sync runs.** `sync_supabase.py` switches the rewatch check off for the rows it copies, so a copied log keeps the flag it has in the source database. It does this by setting `cinepipe.syncing` to `on` for one batch, until that batch is saved. Every other rule still applies, and normal logging is not affected. The switch exists because an edited log arrives on the online copy as an insert. Without it, the trigger would see a later rewatch of the same title there and turn a first watch into a rewatch. The new version of `fn_process_log_entry` has to be installed on both databases for this to work. The same switch is used when movie and series watches are copied down to the local database.
 
 **Series status rules** (checked in this order)
 
@@ -399,17 +399,17 @@ It shows a summary, asks for confirmation and then calls `add_metadata`. Exit co
 
 **backfill-poster.py and backfill-synopsis.py** go through every movie and series that has a `tmdb_id` but no poster (or no synopsis) saved, ask TMDB for it and save it with `set_poster` (or `set_synopsis`). They wait 0.3 seconds between titles. At the end they list the titles TMDB has nothing for and any that failed. They only run on the local database and stop if `PGHOST` is anything other than `localhost` or `127.0.0.1`, because the sync sends the new posters and synopses online afterwards.
 
-**sync_supabase.py** syncs the local database with the online copy. Movie watches travel down, from Supabase to local, because they are logged in the app. Everything else travels up, from local to Supabase. It does not use the `PG` variables. It reads `LOCAL_PASSWORD`, `SUPABASE_USER`, `SUPABASE_PASSWORD` and `SUPABASE_HOST` from `~/.psql_secrets.env`, and always uses the local database `cinepipe` on `localhost`. It works in this order:
+**sync_supabase.py** syncs the local database with the online copy. Movie and series watches travel down, from Supabase to local, because they are logged in the app. Titles travel up, from local to Supabase. It does not use the `PG` variables. It reads `LOCAL_PASSWORD`, `SUPABASE_USER`, `SUPABASE_PASSWORD` and `SUPABASE_HOST` from `~/.psql_secrets.env`, and always uses the local database `cinepipe` on `localhost`. It works in this order:
 
-1. Movie watches, down. Deleted watches are removed locally, using the online recycle bin. Then every watch whose `last_updated` is later than the saved time is copied, matched by its log id. A watch that is online but missing locally is copied too, so a restored watch arrives. Afterwards the id counter of `movie_log` is moved up to the highest id on both sides, so a new row never reuses an id.
-2. The two metadata tables and `series_log`, up. A row is sent if its `last_updated` is later than the time saved in `sync_state`. It is matched by its id, so an existing online row with that id is overwritten. Movie watches go first because a title's `log_status` comes from them.
-3. Deleted series logs, then deleted series and movies, read from the recycle bin tables and removed online in the same way. Movie watches are not deleted this way, because they are deleted in the app.
+1. Movie watches, then series seasons, down. Deleted watches are removed locally, using the online recycle bin. Then every watch whose `last_updated` is later than the saved time is copied, matched by its log id. A watch that is online but missing locally is copied too, so a restored watch arrives. Afterwards the id counter of the log table is moved up to the highest id on both sides, so a new row never reuses an id. On the very first run for each kind, watches that are in the online recycle bin and no longer online are also removed locally.
+2. The two metadata tables, up. A row is sent if its `last_updated` is later than the time saved in `sync_state`. It is matched by its id, so an existing online row with that id is overwritten. Watches go first because a title's `log_status` comes from them.
+3. Deleted series and movies (the titles), read from the recycle bin table and removed online in the same way. Watches are not deleted this way, because they are deleted in the app.
 
-`python py/sync_supabase.py --check` changes nothing. It lists movie watches that are only local, only online or different, and ends with READY or NOT READY.
+`python py/sync_supabase.py --check` changes nothing. It lists movie watches and series seasons that are only local, only online or different, and ends with READY or NOT READY.
 
-Each step is saved on its own, and its `sync_state` time moves forward only after it succeeds. If one step fails it prints the error and the next one carries on. Because rows are matched by id, a local edit to a movie watch is overwritten by the online version on the next run, and anything added directly to the online copy of the titles or series can be overwritten by a local row with the same id.
+Each step is saved on its own, and its `sync_state` time moves forward only after it succeeds. If one step fails it prints the error and the next one carries on. Because rows are matched by id, a local edit to a movie watch or a series season is overwritten by the online version on the next run, and anything added directly to the online copy of the titles can be overwritten by a local row with the same id.
 
-**Logging movies.** Because movie watches start on Supabase, do not use `movie_watch` or `remove_log` on a movie in the local database. A watch added there is never sent up, and a later app watch could be given the same id.
+**Logging watches.** Because movie and series watches start on Supabase, do not use `movie_watch`, `series_watch` or `remove_log` in the local database. A watch added there is never sent up, and a later app watch could be given the same id.
 
 ---
 
@@ -430,7 +430,7 @@ The SQL is split into six files. The first four must be run in this order. File 
 
 ## 10. Beyond this repo
 
-Movie watches are logged in the app, so Supabase is where they start, and the local database is their backup. Titles and series watches are still added locally. `py/sync_supabase.py` (see section 8) copies movie watches down and everything else up every couple of days, with a dated backup taken first. A handful of Bash functions wrap everyday jobs like switching between the two databases, and cron schedules the backups and the sync. Those, and the secrets file the sync reads, are specific to my machine, so they are not in this repo. The practical effect is that I log movies in the app and series locally, and each sync brings the other copy up to date.
+Movie and series watches are logged in the app, so Supabase is where they start, and the local database is their backup. Titles are still added locally. `py/sync_supabase.py` (see section 8) copies watches down and titles up every couple of days, with a dated backup taken first. A handful of Bash functions wrap everyday jobs like switching between the two databases, and cron schedules the backups and the sync. Those, and the secrets file the sync reads, are specific to my machine, so they are not in this repo. The practical effect is that I log watches in the app and add titles locally, and each sync brings the other copy up to date.
 
 ---
 

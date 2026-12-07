@@ -40,7 +40,7 @@ cinepipe/
 │   ├── update_all.py        -- Refreshes every series from TMDB
 │   ├── backfill-poster.py   -- Fills in missing posters from TMDB
 │   ├── backfill-synopsis.py -- Fills in missing synopses from TMDB
-│   └── sync_supabase.py     -- Syncs with Supabase: movie watches down, the rest up
+│   └── sync_supabase.py     -- Syncs with Supabase: watches down, titles up
 ├── docs/
 ├── images/
 └── README.md
@@ -67,7 +67,7 @@ That last one is my favourite. This is Season 1 of Bob's Burgers. I watched it b
 
 **Python.** The scripts in `py/` talk to the TMDB API, except `sync_supabase.py`, which only moves data between my two databases. They read the database login from the standard PostgreSQL environment variables (`PGDATABASE`, `PGUSER`, `PGPASSWORD`, `PGHOST`, `PGPORT`) and the TMDB key from `TMDB_API_KEY`, so nothing private is in the code.
 
-**Two copies.** The database lives in two places: a local copy and an online one on Supabase. Movie watches are logged in my app, so they start on Supabase, and `py/sync_supabase.py` copies them down to the local copy, which is their backup. Titles and series watches still start locally and are copied up. The backups and the schedule around it are specific to my machine, so they aren't in this repo.
+**Two copies.** The database lives in two places: a local copy and an online one on Supabase. Movie and series watches are logged in my app, so they start on Supabase, and `py/sync_supabase.py` copies them down to the local copy, which is their backup. Titles still start locally and are copied up. The backups and the schedule around it are specific to my machine, so they aren't in this repo.
 
 * * *
 
