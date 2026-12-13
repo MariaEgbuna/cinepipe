@@ -285,9 +285,9 @@ WHERE sm.series_id = sub.series_id;
 -- ║				The same goes for a movie with watched_pre_log║
 -- ║  SYNC          The sync script sets cinepipe.syncing to on   ║
 -- ║                for its own transaction. While it is on, the  ║
--- ║                rewatch flag is not worked out again, so a    ║
--- ║                copied row keeps the flag it has in the source║
--- ║                database.                                     ║
+-- ║                rewatch flag is not worked out again and      ║
+-- ║                last_updated is not changed, so a copied row  ║
+-- ║                keeps the source database's values.           ║
 -- ╚══════════════════════════════════════════════════════════════╝
 CREATE OR REPLACE FUNCTION watchlogs.fn_process_log_entry()
 RETURNS trigger AS $$
@@ -430,7 +430,8 @@ BEGIN
 	END IF; 
 
     -- Update Timestamp
-    IF TG_OP = 'UPDATE' THEN
+    -- A synced row keeps the time it has in the source database
+    IF TG_OP = 'UPDATE' AND NOT v_syncing THEN
         NEW.last_updated := CURRENT_TIMESTAMP;
     END IF;
 
@@ -457,6 +458,8 @@ FOR EACH ROW EXECUTE FUNCTION watchlogs.fn_process_log_entry();
 -- ║  TITLES        Trimmed and Title Cased. A letter after an    ║
 -- ║                apostrophe is lowercased. II, III and IV are  ║
 -- ║                fixed, and Vs becomes vs.                     ║
+-- ║  INITIALS      In titles and directors, single letters       ║
+-- ║                between full stops are capitals: J.C.         ║
 -- ║  GENRES        Split on &, trimmed, Title Cased, any Sci-Fi  ║
 -- ║                spelling becomes SciFi, and duplicates are    ║
 -- ║                removed.                                      ║
@@ -473,6 +476,8 @@ FOR EACH ROW EXECUTE FUNCTION watchlogs.fn_process_log_entry();
 -- ║                with the same title and year as an existing   ║
 -- ║                one reuses its code, which the unique rule on ║
 -- ║                movie_code then rejects.                      ║
+-- ║  SYNC          While cinepipe.syncing is on, the row is      ║
+-- ║                saved exactly as sent. Nothing above runs.    ║
 -- ║  TRIGGERS      trg_process_series_metadata,                  ║
 -- ║                trg_process_movie_metadata                    ║
 -- ║  NOTE          The added number is counted within each       ║
@@ -495,7 +500,15 @@ DECLARE
     v_final_code    TEXT;
     v_next_num      INTEGER;
     v_existing_id   TEXT;
+    -- Initials (J.C., S.H.I.E.L.D.)
+    v_parts         TEXT[];
 BEGIN
+    -- While the sync is copying, save the row exactly as it was sent:
+    -- no re-capitalising, no new code, no new last_updated
+    IF COALESCE(current_setting('cinepipe.syncing', true), '') = 'on' THEN
+        RETURN NEW;
+    END IF;
+
     NEW.title := INITCAP(TRIM(NEW.title));
     v_title_parts := STRING_TO_ARRAY(NEW.title, '''');
     IF ARRAY_LENGTH(v_title_parts, 1) > 1 THEN
@@ -509,6 +522,16 @@ BEGIN
     NEW.title := REGEXP_REPLACE(NEW.title, '\yIi\y', 'II', 'g');
     NEW.title := REGEXP_REPLACE(NEW.title, '\yIv\y', 'IV', 'g');
     NEW.title := REGEXP_REPLACE(NEW.title, '\yVs\y', 'vs', 'g');
+
+    -- Capitalise a single letter that follows an initial: J.c. to J.C.
+    v_parts := STRING_TO_ARRAY(NEW.title, '.');
+    FOR i IN 2..COALESCE(ARRAY_LENGTH(v_parts, 1), 0) LOOP
+        IF v_parts[i-1] ~ '(^|[^[:alnum:]])[[:alpha:]]$'
+           AND v_parts[i] ~ '^[[:alpha:]]($|[^[:alnum:]])' THEN
+            v_parts[i] := UPPER(LEFT(v_parts[i], 1)) || SUBSTR(v_parts[i], 2);
+        END IF;
+    END LOOP;
+    NEW.title := ARRAY_TO_STRING(v_parts, '.');
 
     IF NEW.genres IS NOT NULL THEN
         FOREACH v_genre_item IN ARRAY NEW.genres LOOP
@@ -541,6 +564,16 @@ BEGIN
                 END LOOP;
                 NEW.director := ARRAY_TO_STRING(v_dir_parts, '''');
             END IF;
+
+            -- Capitalise a single letter that follows an initial: J.c. to J.C.
+            v_parts := STRING_TO_ARRAY(NEW.director, '.');
+            FOR i IN 2..COALESCE(ARRAY_LENGTH(v_parts, 1), 0) LOOP
+                IF v_parts[i-1] ~ '(^|[^[:alnum:]])[[:alpha:]]$'
+                   AND v_parts[i] ~ '^[[:alpha:]]($|[^[:alnum:]])' THEN
+                    v_parts[i] := UPPER(LEFT(v_parts[i], 1)) || SUBSTR(v_parts[i], 2);
+                END IF;
+            END LOOP;
+            NEW.director := ARRAY_TO_STRING(v_parts, '.');
         END IF;
         IF NEW.country IS NOT NULL THEN
             NEW.country := UPPER(TRIM(NEW.country));
