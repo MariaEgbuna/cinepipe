@@ -473,9 +473,9 @@ FOR EACH ROW EXECUTE FUNCTION watchlogs.fn_process_log_entry();
 -- ║                already has that code, a number is added,     ║
 -- ║                like KIL-23-1.                                ║
 -- ║  ALSO          Refreshes last_updated on updates. A movie    ║
--- ║                with the same title and year as an existing   ║
--- ║                one reuses its code, which the unique rule on ║
--- ║                movie_code then rejects.                      ║
+-- ║                with the same title and year as another one   ║
+-- ║                gets the next number too. Duplicates are      ║
+-- ║                stopped by the unique rule on tmdb_id.        ║
 -- ║  SYNC          While cinepipe.syncing is on, the row is      ║
 -- ║                saved exactly as sent. Nothing above runs.    ║
 -- ║  TRIGGERS      trg_process_series_metadata,                  ║
@@ -499,7 +499,6 @@ DECLARE
     v_base_code     TEXT;
     v_final_code    TEXT;
     v_next_num      INTEGER;
-    v_existing_id   TEXT;
     -- Initials (J.C., S.H.I.E.L.D.)
     v_parts         TEXT[];
 BEGIN
@@ -584,13 +583,6 @@ BEGIN
     IF TG_OP = 'INSERT' THEN
 
         IF TG_TABLE_NAME = 'movie_metadata' THEN
-            SELECT movie_code INTO v_existing_id FROM registry.movie_metadata
-             WHERE title = NEW.title AND year_released = NEW.year_released LIMIT 1;
-            
-            IF v_existing_id IS NOT NULL THEN
-                NEW.movie_code := v_existing_id;
-            END IF;
-            
             IF NEW.movie_code IS NULL OR TRIM(NEW.movie_code) = '' THEN
                 v_clean_title := REGEXP_REPLACE(TRIM(NEW.title), '^\s*(the|a|an)\s+', '', 'i');
                 v_clean_title := REGEXP_REPLACE(v_clean_title, '[^a-zA-Z0-9]', '', 'g');
