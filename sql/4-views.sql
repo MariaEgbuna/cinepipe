@@ -429,6 +429,8 @@ SELECT
     runtime_mins,
     log_status,
     CASE
+        -- Dropping a rewatch of something seen before logging is not a drop
+        WHEN MAX(ml.watch_status) = 'Dropped' AND watched_pre_log THEN 'Pre-Watched'
         WHEN MAX(ml.watch_status) IS NOT NULL THEN MAX(ml.watch_status)
         WHEN watched_pre_log IS TRUE THEN 'Pre-Watched'
         WHEN mm.log_status = 'Backlog' AND watched_pre_log IS NOT TRUE THEN 'Pending'
@@ -475,7 +477,20 @@ WITH series_agg AS (
         -- Detect status flags
         BOOL_OR(sl.watch_status = 'Ongoing' AND sl.is_rewatch = FALSE) AS is_actively_watching,
         BOOL_OR(sl.watch_status = 'Ongoing' AND sl.is_rewatch = TRUE) AS is_currently_rewatching,
-        BOOL_OR(sl.watch_status = 'Dropped') AS dropped
+        -- A season counts as dropped only if I never got through it:
+        -- not a rewatch, not seen before logging, not picked up again
+        BOOL_OR(
+            sl.watch_status = 'Dropped'
+            AND sl.is_rewatch IS NOT TRUE
+            AND sl.season_no > COALESCE(sm.seasons_pre_log, 0)
+            AND NOT EXISTS (
+                SELECT 1
+                FROM watchlogs.series_log AS again
+                WHERE again.series_id = sl.series_id
+                  AND again.season_no = sl.season_no
+                  AND again.watch_status IN ('Finished', 'Ongoing', 'On-Hold')
+            )
+        ) AS dropped
     FROM registry.series_metadata sm
     LEFT JOIN watchlogs.series_log sl ON sm.series_id = sl.series_id
     GROUP BY sm.series_id, sm.series_code, sm.title, sm.total_seasons, sm.seasons_pre_log, sm.platform, sm.poster_path, sm.synopsis
