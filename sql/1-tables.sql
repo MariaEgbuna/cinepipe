@@ -327,5 +327,5 @@ SELECT setval(pg_get_serial_sequence('watchlogs.movie_log', 'log_id'), (SELECT M
 -- ╚══════════════════════════════════════════════════════════════╝
 CREATE TABLE IF NOT EXISTS public.sync_state (
     table_name  TEXT PRIMARY KEY,
-    last_synced TIMESTAMP NOT NULL DEFAULT '1970-01-01'
+    last_synced TIMESTAMPTZ NOT NULL DEFAULT '1970-01-01'
 );
