@@ -25,6 +25,13 @@ if not DB_PARAMS["password"]:
     print("Error: PGPASSWORD not set. Make sure you've run dbctx (cinepipe|supabase) first.")
     sys.exit(1)
 
+# Supabase is the source of truth. A change made on the laptop would be
+# removed by the next sync, so this script only runs against Supabase.
+if not DB_PARAMS["host"].endswith((".supabase.com", ".supabase.co")):
+    print(f"Error: this script only runs on Supabase, but PGHOST is '{DB_PARAMS['host']}'.")
+    print("Run dbctx supabase first, then run this script again.")
+    sys.exit(1)
+
 REQUEST_DELAY = 0.5
 
 def map_status(tmdb_status):

@@ -24,6 +24,13 @@ if not DB_PARAMS["password"]:
     print("Error: PGPASSWORD not set. Make sure you've run dbctx (cinepipe|supabase) first.")
     sys.exit(1)
 
+# Supabase is the source of truth. A change made on the laptop would be
+# removed by the next sync, so this script only runs against Supabase.
+if not DB_PARAMS["host"].endswith((".supabase.com", ".supabase.co")):
+    print(f"Error: this script only runs on Supabase, but PGHOST is '{DB_PARAMS['host']}'.")
+    print("Run dbctx supabase first, then run this script again.")
+    sys.exit(1)
+
 
 def map_status(tmdb_status):
     """Maps TMDB status to registry constraints."""
@@ -56,7 +63,7 @@ def search_local_database(query):
             print(f"No matches in registry for '{query}'.")
             return None
 
-        print("--- Local Registry Results ---")
+        print("--- Registry Results ---")
         for i, (t_id, title, year, seasons) in enumerate(results):
             print(f"[{i+1}] {title} ({year}) | ID: {t_id} | Seasons: {seasons}")
 
@@ -67,7 +74,7 @@ def search_local_database(query):
             return results[int(choice)-1][0]
 
     except Exception as e:
-        print(f"Local DB Search Error: {e}")
+        print(f"Database Search Error: {e}")
     finally:
         if conn:
             cur.close()
@@ -172,7 +179,7 @@ def update_database(tmdb_id, api_data):
             conn.close()
 
 def main():
-    query = sys.argv[1] if len(sys.argv) > 1 else input("Enter local show name to sync: ").strip()
+    query = sys.argv[1] if len(sys.argv) > 1 else input("Enter the show name to update: ").strip()
     tmdb_id = search_local_database(query)
 
     if tmdb_id:

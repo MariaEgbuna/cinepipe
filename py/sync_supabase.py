@@ -1,17 +1,19 @@
 import sys
 import os
-from datetime import datetime
 import psycopg2
 
 # What this script does
-#   Movie and series watches are logged in the app, so Supabase is where
-#   they start. Each run copies them from Supabase down to the local
-#   database (the backup copy), then sends everything else from local up
-#   to Supabase. Only the titles themselves still start locally.
+#   Supabase is the source of truth. The local database is the backup.
+#   Each run makes the local calendar, movies, series and watches match
+#   Supabase. Supabase is only read, never changed.
 #
-#   python py/sync_supabase.py            run the sync
-#   python py/sync_supabase.py --check    only compare the watches on both
-#                                         sides and report. Changes nothing.
+#   python py/sync_supabase.py --preview   show what would change, change nothing
+#   python py/sync_supabase.py             run the sync
+#
+#   It saves everything or nothing, and checks that both sides are identical
+#   before saving. It stops if it would remove something that looks like it
+#   only ever existed on this laptop. After checking the list it prints,
+#   --allow-removals lets the removals through.
 
 # ==============================================================
 # CONFIGURATION
@@ -69,269 +71,171 @@ if not LOCAL_PARAMS["password"] or not SUPABASE_PARAMS["password"]:
     sys.exit(1)
 
 
-# ==============================================================
-# TABLE DEFINITIONS: INSERTS / UPDATES
-# ==============================================================
-# Order matters: metadata syncs before logs, since a log row
-# references a movie_id or series_id by foreign key.
-# Movie and series watches are not in this list: they travel the other way,
-# from Supabase to local (see LOG_KINDS and copy_logs_down).
-
-SYNC_TABLES = [
-    {
-        "label": "movie_metadata",
-        "source_table": "registry.movie_metadata",
-        "target_table": "registry.movie_metadata",
-        "pk_columns": ["movie_id"],
-        "columns": [
-            "movie_id", "movie_code", "title", "year_released", "country",
-            "director", "runtime_mins", "genres", "tmdb_id", "log_status",
-            "watched_pre_log", "poster_path", "synopsis",
-            "last_updated"
-        ],
-        "watermark_column": "last_updated"
-    },
-    {
-        "label": "series_metadata",
-        "source_table": "registry.series_metadata",
-        "target_table": "registry.series_metadata",
-        "pk_columns": ["series_id"],
-        "columns": [
-            "series_id", "series_code", "title", "country", "year_released",
-            "year_completed", "total_seasons", "total_episodes", "avg_runtime",
-            "genres", "platform", "status", "seasons_pre_log", "log_status",
-            "tmdb_id", "poster_path", "synopsis", "last_updated"
-        ],
-        "watermark_column": "last_updated"
-    }
+# The tables that are mirrored: (table, id column)
+TABLES = [
+    ("registry.movie_metadata", "movie_id"),
+    ("registry.series_metadata", "series_id"),
+    ("watchlogs.movie_log", "log_id"),
+    ("watchlogs.series_log", "log_id"),
 ]
 
-
-# ==============================================================
-# WATCHES: SUPABASE TO LOCAL
-# ==============================================================
-
-MOVIE_LOG_COLUMNS = [
-    "log_id", "movie_id", "start_date", "end_date", "days_to_finish",
-    "is_rewatch", "watch_status", "device", "watch_pace", "rating",
-    "score_verdict", "review", "last_updated"
-]
-
-SERIES_LOG_COLUMNS = [
-    "log_id", "series_id", "start_date", "end_date", "season_no",
-    "total_episodes", "episodes_watched", "days_to_finish", "watch_type",
-    "watch_status", "device", "is_rewatch", "rating", "score_verdict",
-    "review", "last_updated"
-]
-
-# One entry for each kind of watch. content_type is how archive.log_audit
-# names the kind. The two marks are saved in public.sync_state (the movie
-# ones keep the names they already have).
-LOG_KINDS = {
-    "movie": {
-        "title": "Movie watches",
-        "label": "movie_log (Supabase to local)",
-        "table": "watchlogs.movie_log",
-        "columns": MOVIE_LOG_COLUMNS,
-        "logs_mark": "movie_log_from_supabase",
-        "deletions_mark": "movie_deletions_from_supabase",
-    },
-    "series": {
-        "title": "Series seasons",
-        "label": "series_log (Supabase to local)",
-        "table": "watchlogs.series_log",
-        "columns": SERIES_LOG_COLUMNS,
-        "logs_mark": "series_log_from_supabase",
-        "deletions_mark": "series_deletions_from_supabase",
-    },
+# The recycle bin name for each table, and the title id column of each watch table
+KIND = {
+    "registry.movie_metadata": "movie",
+    "registry.series_metadata": "series",
+    "watchlogs.movie_log": "movie",
+    "watchlogs.series_log": "series",
 }
+TITLE_ID = {"watchlogs.movie_log": "movie_id", "watchlogs.series_log": "series_id"}
+
+# Stop if one run would remove more than this from a table
+MAX_REMOVALS = 10          # always allowed
+MAX_REMOVAL_SHARE = 0.05   # or 5% of the table, whichever is larger
+
+LINES_SHOWN = 20           # changes listed per table
+
+
+class StopSync(Exception):
+    """A safety check failed. Nothing is saved."""
 
 
 # ==============================================================
-# TABLE DEFINITIONS: DELETIONS
+# READING
 # ==============================================================
-# Sourced from your existing archive.metadata_audit table, no new
-# triggers needed. content_type ('movie' or 'series') decides which real
-# table and primary key column the deletion applies to on Supabase.
-# Deleted watches are not sent up: they are deleted in the app, and
-# copy_logs_down brings those deletions here.
 
-METADATA_TYPE_MAP = {
-    "movie": {"table": "registry.movie_metadata", "pk_column": "movie_id"},
-    "series": {"table": "registry.series_metadata", "pk_column": "series_id"}
-}
+def column_names(cur, table):
+    schema, name = table.split(".")
+    cur.execute("""
+        SELECT column_name FROM information_schema.columns
+        WHERE table_schema = %s AND table_name = %s
+        ORDER BY column_name;
+    """, (schema, name))
+    return [r[0] for r in cur.fetchall()]
 
-def sync_metadata_deletions(local_conn, supabase_conn):
+
+def read_rows(cur, table, key, columns):
+    """Returns {id: {column: value}} for a whole table."""
+    cur.execute(f"SELECT {', '.join(columns)} FROM {table};")
+    rows = (dict(zip(columns, r)) for r in cur.fetchall())
+    return {row[key]: row for row in rows}
+
+
+def read_recycle_bin(cur):
+    """What has been deleted on Supabase: TMDB ids of titles, ids of watches."""
+    binned = {}
+    for kind in ("movie", "series"):
+        cur.execute("""
+            SELECT original_data->>'tmdb_id' FROM archive.metadata_audit
+            WHERE content_type = %s;
+        """, (kind,))
+        binned[f"registry.{kind}_metadata"] = {int(r[0]) for r in cur.fetchall() if r[0]}
+        cur.execute("SELECT log_id FROM archive.log_audit WHERE content_type = %s;", (kind,))
+        binned[f"watchlogs.{kind}_log"] = {r[0] for r in cur.fetchall()}
+    return binned
+
+
+# ==============================================================
+# COMPARING
+# ==============================================================
+
+def compare(local, online):
+    """Splits the differences into ids to add, change and remove."""
+    added = sorted(set(online) - set(local))
+    removed = sorted(set(local) - set(online))
+    changed = sorted(i for i in set(local) & set(online) if local[i] != online[i])
+    return added, changed, removed
+
+
+def only_on_this_laptop(table, local, online, binned):
     """
-    Reads new rows from archive.metadata_audit since the last watermark,
-    and deletes the matching row (by movie_id or series_id) on Supabase.
-    Removes the title only. Its watches are deleted in the app first.
+    Local rows that are gone from Supabase and were never deleted there.
+    They were probably added on this laptop, so removing them would lose them.
+    Titles are matched on TMDB id, so a title that was deleted and added
+    again (new id, same TMDB id) is not counted.
     """
-    label = "metadata_deletions"
-    local_cur = local_conn.cursor()
-    supabase_cur = supabase_conn.cursor()
+    if table in TITLE_ID:  # a watch table
+        title = TITLE_ID[table]
+        online_keys = {(i, r[title]) for i, r in online.items()}
+        return [i for i, r in local.items()
+                if (i, r[title]) not in online_keys and i not in binned[table]]
+    online_tmdb = {r["tmdb_id"] for r in online.values()}
+    return [i for i, r in local.items()
+            if r["tmdb_id"] not in online_tmdb and r["tmdb_id"] not in binned[table]]
 
-    try:
+
+def describe(table, row, titles):
+    """A readable name for one row."""
+    if table in TITLE_ID:
+        title_table = f"registry.{KIND[table]}_metadata"
+        title = titles[title_table].get(row[TITLE_ID[table]], {}).get("title", "?")
+        season = f", season {row['season_no']}" if "season_no" in row else ""
+        return f"watch {row['log_id']}: {title}{season}"
+    key = f"{KIND[table]}_id"
+    return f"{row['title']} ({row['year_released']}), ID {row[key]}"
+
+
+def report(table, local, online, diff, titles):
+    added, changed, removed = diff
+    lines = [f"  + {describe(table, online[i], titles)}" for i in added]
+    time_only = 0
+    for i in changed:
+        fields = [c for c in online[i] if local[i][c] != online[i][c]]
+        if fields == ["last_updated"]:
+            time_only += 1  # counted, not listed
+            continue
+        lines.append(f"  ~ {describe(table, online[i], titles)} [{', '.join(fields)}]")
+    print(f"{table}: {len(online)} on Supabase. Add {len(added)}, "
+          f"change {len(changed) - time_only}, remove {len(removed)}.")
+    if time_only:
+        print(f"  ({time_only} more differ only in their 'last updated' time)")
+    lines += [f"  - {describe(table, local[i], titles)}" for i in removed]
+    for line in lines[:LINES_SHOWN]:
+        print(line)
+    if len(lines) > LINES_SHOWN:
+        print(f"  ... and {len(lines) - LINES_SHOWN} more")
+
+
+# ==============================================================
+# WRITING (local database only)
+# ==============================================================
+
+def save_to_local_bin(cur, table, key, ids):
+    """Keeps a copy of anything about to leave the laptop for good."""
+    if not ids:
+        return
+    kind = KIND[table]
+    if table in TITLE_ID:
+        cur.execute(f"""
+            INSERT INTO archive.log_audit (log_id, entity_id, content_type, row_data)
+            SELECT log_id, {TITLE_ID[table]}, %s, to_jsonb(t)
+            FROM {table} AS t WHERE {key} = ANY(%s);
+        """, (kind, ids))
+    else:
+        cur.execute(f"""
+            INSERT INTO archive.metadata_audit (entity_id, content_type, original_data)
+            SELECT {key}, %s, to_jsonb(t)
+            FROM {table} AS t WHERE {key} = ANY(%s);
+        """, (kind, ids))
+
+
+def add_missing_dates(local_cur, online_cur):
+    """Watches point at the calendar, so missing dates are copied first."""
+    columns = column_names(online_cur, "public.dates_table")
+    online = read_rows(online_cur, "public.dates_table", "date_key", columns)
+    local_cur.execute("SELECT date_key FROM public.dates_table;")
+    have = {r[0] for r in local_cur.fetchall()}
+    missing = [online[d] for d in sorted(set(online) - have)]
+    marks = ", ".join(["%s"] * len(columns))
+    for row in missing:
         local_cur.execute(
-            "SELECT last_synced FROM public.sync_state WHERE table_name = %s;",
-            (label,)
-        )
-        result = local_cur.fetchone()
-        watermark = result[0] if result else datetime(1970, 1, 1)
-
-        local_cur.execute("""
-            SELECT entity_id, content_type, deleted_at
-            FROM archive.metadata_audit
-            WHERE deleted_at > %s
-            ORDER BY deleted_at ASC;
-        """, (watermark,))
-        rows = local_cur.fetchall()
-
-        if not rows:
-            print(f"[{label}] No deletions since last sync.")
-            return
-
-        for entity_id, content_type, deleted_at in rows:
-            mapping = METADATA_TYPE_MAP.get(content_type)
-            if not mapping:
-                print(f"[{label}] Skipped unknown content_type '{content_type}'.")
-                continue
-            supabase_cur.execute(
-                f"DELETE FROM {mapping['table']} WHERE {mapping['pk_column']} = %s;",
-                (entity_id,)
-            )
-        supabase_conn.commit()
-
-        newest_watermark = max(row[2] for row in rows)
-        local_cur.execute("""
-            INSERT INTO public.sync_state (table_name, last_synced)
-            VALUES (%s, %s)
-            ON CONFLICT (table_name) DO UPDATE SET last_synced = EXCLUDED.last_synced;
-        """, (label, newest_watermark))
-        local_conn.commit()
-
-        print(f"[{label}] Deleted {len(rows)} row(s) on Supabase. Watermark advanced to {newest_watermark}.")
-
-    except Exception as e:
-        supabase_conn.rollback()
-        local_conn.rollback()
-        print(f"[{label}] Sync FAILED: {e}")
-
-    finally:
-        local_cur.close()
-        supabase_cur.close()
-
-
-# ==============================================================
-# SYNC LOGIC: INSERTS / UPDATES
-# ==============================================================
-
-def build_upsert_sql(target_table, columns, pk_columns):
-    col_list = ", ".join(columns)
-    placeholders = ", ".join(["%s"] * len(columns))
-    update_cols = [c for c in columns if c not in pk_columns]
-    update_clause = ", ".join([f"{c} = EXCLUDED.{c}" for c in update_cols])
-    pk_list = ", ".join(pk_columns)
-
-    return f"""
-        INSERT INTO {target_table} ({col_list})
-        VALUES ({placeholders})
-        ON CONFLICT ({pk_list}) DO UPDATE SET {update_clause};
-    """
-
-
-def sync_table(local_conn, supabase_conn, table_config):
-    label = table_config["label"]
-    source_table = table_config["source_table"]
-    target_table = table_config["target_table"]
-    columns = table_config["columns"]
-    pk_columns = table_config["pk_columns"]
-    watermark_column = table_config["watermark_column"]
-
-    local_cur = local_conn.cursor()
-    supabase_cur = supabase_conn.cursor()
-
-    try:
-        local_cur.execute(
-            "SELECT last_synced FROM public.sync_state WHERE table_name = %s;",
-            (label,)
-        )
-        result = local_cur.fetchone()
-        watermark = result[0] if result else datetime(1970, 1, 1)
-
-        col_list = ", ".join(columns)
-        local_cur.execute(f"""
-            SELECT {col_list}
-            FROM {source_table}
-            WHERE {watermark_column} > %s
-            ORDER BY {watermark_column} ASC;
-        """, (watermark,))
-        rows = local_cur.fetchall()
-
-        if not rows:
-            print(f"[{label}] No changes since last sync.")
-            return
-
-        upsert_sql = build_upsert_sql(target_table, columns, pk_columns)
-
-        # Tell the log trigger on Supabase this is a copy, so it keeps the
-        # rewatch flag exactly as it was sent. Lasts until the commit below.
-        supabase_cur.execute("SELECT set_config('cinepipe.syncing', 'on', true);")
-        watermark_idx = columns.index(watermark_column)
-
-        for row_data in rows:
-            supabase_cur.execute(upsert_sql, row_data)
-        supabase_conn.commit()
-
-        newest_watermark = max(row_data[watermark_idx] for row_data in rows)
-        local_cur.execute("""
-            INSERT INTO public.sync_state (table_name, last_synced)
-            VALUES (%s, %s)
-            ON CONFLICT (table_name) DO UPDATE SET last_synced = EXCLUDED.last_synced;
-        """, (label, newest_watermark))
-        local_conn.commit()
-
-        print(f"[{label}] Synced {len(rows)} row(s). Watermark advanced to {newest_watermark}.")
-
-    except Exception as e:
-        supabase_conn.rollback()
-        local_conn.rollback()
-        print(f"[{label}] Sync FAILED: {e}")
-
-    finally:
-        local_cur.close()
-        supabase_cur.close()
-
-
-
-# ==============================================================
-# SYNC LOGIC: MOVIE WATCHES, SUPABASE TO LOCAL
-# ==============================================================
-
-def get_watermark(local_cur, label):
-    local_cur.execute(
-        "SELECT last_synced FROM public.sync_state WHERE table_name = %s;",
-        (label,)
-    )
-    result = local_cur.fetchone()
-    return result[0] if result else None
-
-
-def set_watermark(local_cur, label, value):
-    local_cur.execute("""
-        INSERT INTO public.sync_state (table_name, last_synced)
-        VALUES (%s, %s)
-        ON CONFLICT (table_name) DO UPDATE SET last_synced = EXCLUDED.last_synced;
-    """, (label, value))
+            f"INSERT INTO public.dates_table ({', '.join(columns)}) VALUES ({marks});",
+            [row[c] for c in columns])
+    print(f"Calendar: {len(missing)} date(s) to add.")
 
 
 def move_counter_forward(cur, table, key):
-    """
-    Moves a table's id counter up to its highest id, never down. Rows copied
-    in with their own ids do not move the counter, and the next new row
-    would reuse an id that is taken ("duplicate key").
-    """
-    cur.execute(f"SELECT pg_get_serial_sequence('{table}', '{key}');")
+    """Keeps a local id counter at or above the highest id. Never moves back."""
+    cur.execute("SELECT pg_get_serial_sequence(%s, %s);", (table, key))
     sequence = cur.fetchone()[0]
     cur.execute(f"SELECT MAX({key}) FROM {table};")
     highest = cur.fetchone()[0]
@@ -343,161 +247,92 @@ def move_counter_forward(cur, table, key):
         cur.execute("SELECT setval(%s, %s);", (sequence, highest))
 
 
-def copy_logs_down(kind, local_conn, supabase_conn):
-    """
-    Copies watches that were added, changed or deleted in the app from
-    Supabase to the local database, keeping the same log ids. kind is
-    'movie' or 'series' (see LOG_KINDS).
-    Deletions go first. A watch that is on Supabase but missing here (for
-    example one restored from the recycle bin) is copied too. Runs BEFORE
-    the metadata is sent up, because a title's log_status comes from its
-    watches.
-    """
-    cfg = LOG_KINDS[kind]
-    label, table, columns = cfg["label"], cfg["table"], cfg["columns"]
-    local_cur = local_conn.cursor()
-    supabase_cur = supabase_conn.cursor()
+# ==============================================================
+# THE SYNC
+# ==============================================================
 
-    try:
-        # --- deletions made in the app
-        supabase_cur.execute(
-            "SELECT MAX(deleted_at) FROM archive.log_audit WHERE content_type = %s;",
-            (kind,)
-        )
-        newest_deletion = supabase_cur.fetchone()[0]
-        deleted_mark = get_watermark(local_cur, cfg["deletions_mark"])
+def sync(local_cur, online_cur, allow_removals):
+    """Does all the work inside one local transaction. The caller saves it."""
+    # Copy rows exactly as they are: no triggers on this laptop run for this
+    # transaction, so nothing is re-capitalised, re-dated or re-worked out
+    local_cur.execute("SET LOCAL session_replication_role = 'replica';")
 
-        deleted_ids = []
-        if deleted_mark is None:
-            # First run. Watches deleted on Supabase before now (in the app
-            # while testing) may still be here. Remove the ones that are in
-            # the recycle bin and no longer on Supabase. A watch that was
-            # deleted and then restored is on Supabase, so it stays.
-            supabase_cur.execute(
-                "SELECT DISTINCT log_id FROM archive.log_audit WHERE content_type = %s;",
-                (kind,)
-            )
-            binned = {r[0] for r in supabase_cur.fetchall()}
-            supabase_cur.execute(f"SELECT log_id FROM {table};")
-            online = {r[0] for r in supabase_cur.fetchall()}
-            for log_id in sorted(binned - online):
-                local_cur.execute(
-                    f"DELETE FROM {table} WHERE log_id = %s RETURNING log_id;", (log_id,)
-                )
-                deleted_ids.extend(r[0] for r in local_cur.fetchall())
-            # from here on, only newer deletions are copied down
-            set_watermark(
-                local_cur, cfg["deletions_mark"], newest_deletion or datetime(1970, 1, 1)
-            )
-            print(f"[{label}] First run: deletions from now on will be copied down.")
-        else:
-            supabase_cur.execute("""
-                SELECT log_id, deleted_at
-                FROM archive.log_audit
-                WHERE content_type = %s AND deleted_at > %s
-                ORDER BY deleted_at ASC;
-            """, (kind, deleted_mark))
-            deletions = supabase_cur.fetchall()
-            for log_id, _ in deletions:
-                local_cur.execute(
-                    f"DELETE FROM {table} WHERE log_id = %s RETURNING log_id;", (log_id,)
-                )
-                deleted_ids.extend(r[0] for r in local_cur.fetchall())
-            if deletions:
-                set_watermark(local_cur, cfg["deletions_mark"], max(d[1] for d in deletions))
+    columns, local, online = {}, {}, {}
+    for table, key in TABLES:
+        here, there = column_names(local_cur, table), column_names(online_cur, table)
+        if not there or here != there:
+            raise StopSync(f"The columns of {table} differ. "
+                           f"Only local: {sorted(set(here) - set(there))}. "
+                           f"Only Supabase: {sorted(set(there) - set(here))}.")
+        columns[table] = there
+        local[table] = read_rows(local_cur, table, key, there)
+        online[table] = read_rows(online_cur, table, key, there)
 
-        # --- new and changed watches
-        mark = get_watermark(local_cur, cfg["logs_mark"]) or datetime(1970, 1, 1)
-        col_list = ", ".join(columns)
-        supabase_cur.execute(f"""
-            SELECT {col_list}
-            FROM {table}
-            WHERE last_updated > %s
-            ORDER BY last_updated ASC;
-        """, (mark,))
-        changed = supabase_cur.fetchall()
+    add_missing_dates(local_cur, online_cur)
 
-        # A watch that is on Supabase but missing here comes too, even if its
-        # last_updated is old. That is how a restored watch arrives.
-        local_cur.execute(f"SELECT log_id FROM {table};")
-        have = {r[0] for r in local_cur.fetchall()}
-        supabase_cur.execute(f"""
-            SELECT {col_list}
-            FROM {table}
-            WHERE last_updated <= %s;
-        """, (mark,))
-        rows = changed + [r for r in supabase_cur.fetchall() if r[0] not in have]
+    # Titles from both sides, so removed rows still have a name in the report
+    titles = {t: {**local[t], **online[t]} for t, _ in TABLES if t not in TITLE_ID}
+    diffs = {t: compare(local[t], online[t]) for t, _ in TABLES}
+    for table, _ in TABLES:
+        report(table, local[table], online[table], diffs[table], titles)
 
-        if rows:
-            # a copy: keep the rewatch flag exactly as it was sent
-            local_cur.execute("SELECT set_config('cinepipe.syncing', 'on', true);")
-            upsert_sql = build_upsert_sql(table, columns, ["log_id"])
-            for row_data in rows:
-                local_cur.execute(upsert_sql, row_data)
-            # only the changed ones move the mark, never a restored old one
-            if changed:
-                set_watermark(local_cur, cfg["logs_mark"], max(r[-1] for r in changed))
+    # --- safety checks, before anything is written
+    binned = read_recycle_bin(online_cur)
+    problems = []
+    for table, _ in TABLES:
+        if local[table] and not online[table]:
+            raise StopSync(f"Supabase returned nothing for {table}.")
+        lost = only_on_this_laptop(table, local[table], online[table], binned)
+        if lost:
+            problems.append(f"{table}: {len(lost)} row(s) exist only on this laptop:")
+            problems += [f"    {describe(table, local[table][i], titles)}"
+                         for i in sorted(lost)[:LINES_SHOWN]]
+        removals = len(diffs[table][2])
+        limit = max(MAX_REMOVALS, int(len(local[table]) * MAX_REMOVAL_SHARE))
+        if removals > limit:
+            problems.append(f"{table}: {removals} removals is more than the limit of {limit}.")
+    if problems:
+        for line in problems:
+            print("WARNING " + line)
+        if not allow_removals:
+            raise StopSync("Check the warnings above. If those removals are right, "
+                           "run again with --allow-removals.")
 
-        move_counter_forward(local_cur, table, "log_id")
-        local_conn.commit()
+    # --- write. Old versions are cleared from every table first, so a new row
+    # can never clash with an old one (same code or TMDB id under a new ID)
+    for table, key in TABLES:
+        added, changed, removed = diffs[table]
+        gone = list(removed)
+        if table not in TITLE_ID:  # an id that now belongs to a different title
+            gone += [i for i in changed if local[table][i]["tmdb_id"] != online[table][i]["tmdb_id"]]
+        save_to_local_bin(local_cur, table, key, gone)
+        if changed or removed:
+            local_cur.execute(f"DELETE FROM {table} WHERE {key} = ANY(%s);", (changed + removed,))
 
-        # the app adds watches on Supabase, so its counter must stay ahead too
-        move_counter_forward(supabase_cur, table, "log_id")
-        supabase_conn.commit()
+    for table, _ in TABLES:
+        added, changed, _ = diffs[table]
+        names = columns[table]
+        marks = ", ".join(["%s"] * len(names))
+        for i in added + changed:
+            local_cur.execute(
+                f"INSERT INTO {table} ({', '.join(names)}) VALUES ({marks});",
+                [online[table][i][c] for c in names])
 
-        print(
-            f"[{label}] Copied {len(rows)} watch(es), "
-            f"deleted {len(deleted_ids)} here."
-        )
-
-    except Exception as e:
-        supabase_conn.rollback()
-        local_conn.rollback()
-        print(f"[{label}] Sync FAILED: {e}")
-
-    finally:
-        local_cur.close()
-        supabase_cur.close()
-
-
-def check_logs(kind, local_conn, supabase_conn):
-    """
-    Read-only. Compares one kind of watch on both sides. Returns True when
-    every local watch is on Supabase and matches. Changes nothing.
-    """
-    cfg = LOG_KINDS[kind]
-    # last_updated is left out, because each side sets its own
-    compare = cfg["columns"][:-1]
-    query = f"SELECT {', '.join(compare)} FROM {cfg['table']} ORDER BY log_id;"
-    local_cur = local_conn.cursor()
-    supabase_cur = supabase_conn.cursor()
-    local_cur.execute(query)
-    local_rows = {r[0]: r for r in local_cur.fetchall()}
-    supabase_cur.execute(query)
-    online_rows = {r[0]: r for r in supabase_cur.fetchall()}
-    local_cur.close()
-    supabase_cur.close()
-
-    only_local = sorted(set(local_rows) - set(online_rows))
-    only_online = sorted(set(online_rows) - set(local_rows))
-    different = sorted(
-        i for i in set(local_rows) & set(online_rows) if local_rows[i] != online_rows[i]
-    )
-
-    print(f"{cfg['title']}: {len(local_rows)} local, {len(online_rows)} on Supabase.")
-    print(f"  Only on Supabase (will be copied down): {len(only_online)}")
-    print(f"  Only local (not on Supabase): {len(only_local)} {only_local[:15]}")
-    print(f"  On both, but different: {len(different)} {different[:15]}")
-    for log_id in different[:5]:
-        print(f"    log {log_id}:")
-        for name, here, there in zip(compare, local_rows[log_id], online_rows[log_id]):
-            if here != there:
-                print(f"      {name}: local {here!r}, Supabase {there!r}")
-
-    return not (only_local or different)
+    # --- proof: read local again, it must be identical to Supabase
+    for table, key in TABLES:
+        if read_rows(local_cur, table, key, columns[table]) != online[table]:
+            raise StopSync(f"{table} is still different after copying.")
 
 
 def main():
+    options = set(sys.argv[1:])
+    unknown = options - {"--preview", "--check", "--allow-removals"}
+    if unknown:  # a mistyped option must never start a real sync
+        print(f"Unknown option: {', '.join(sorted(unknown))}. "
+              "Use --preview or --allow-removals.")
+        sys.exit(1)
+    preview = bool(options & {"--preview", "--check"})
+
     try:
         local_conn = psycopg2.connect(**LOCAL_PARAMS)
     except Exception as e:
@@ -506,37 +341,33 @@ def main():
 
     try:
         supabase_conn = psycopg2.connect(**SUPABASE_PARAMS)
+        # Read-only, and every table is read as it was at the same moment
+        supabase_conn.set_session(isolation_level="REPEATABLE READ", readonly=True)
     except Exception as e:
         print(f"Could not connect to Supabase: {e}")
         local_conn.close()
         sys.exit(1)
 
-    if "--check" in sys.argv:
-        ready = [check_logs(kind, local_conn, supabase_conn) for kind in LOG_KINDS]
-        if all(ready):
-            print("READY. Every local watch is on Supabase and matches.")
+    local_cur = local_conn.cursor()
+    try:
+        sync(local_cur, supabase_conn.cursor(), "--allow-removals" in options)
+        if preview:
+            local_conn.rollback()
+            print("PREVIEW ONLY. Nothing was changed. The real run passed its checks.")
         else:
-            print("NOT READY. Local has watches that Supabase does not, or they differ.")
-            print("Run the old sync first (it sends them up), or tell me about these ids.")
+            local_conn.commit()
+            # counters are not undone by a rollback, so they move only now
+            for table, key in TABLES:
+                move_counter_forward(local_cur, table, key)
+            local_conn.commit()
+            print("SYNC COMPLETE. Local matches Supabase.")
+    except Exception as e:
+        local_conn.rollback()
+        print(f"SYNC STOPPED. Nothing was changed. {e}")
+        sys.exit(1)
+    finally:
         local_conn.close()
         supabase_conn.close()
-        return
-
-    # Watches first, from Supabase down: a title's log_status depends on
-    # them, and it is sent up with the metadata below
-    for kind in LOG_KINDS:
-        copy_logs_down(kind, local_conn, supabase_conn)
-
-    # New titles and edits
-    for table_config in SYNC_TABLES:
-        sync_table(local_conn, supabase_conn, table_config)
-
-    # Title deletions last
-    sync_metadata_deletions(local_conn, supabase_conn)
-
-    local_conn.close()
-    supabase_conn.close()
-    print("Weekly sync complete.")
 
 
 if __name__ == "__main__":

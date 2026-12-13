@@ -24,10 +24,11 @@ if not DB_PARAMS["password"]:
     print("Error: PGPASSWORD not set. Make sure you've run dbctx (cinepipe|supabase) first.")
     sys.exit(1)
 
-# Posters are saved on the local database only. The sync sends them to Supabase.
-if DB_PARAMS["host"] not in ("localhost", "127.0.0.1"):
-    print(f"Error: this script only runs on your local database, but PGHOST is '{DB_PARAMS['host']}'.")
-    print("Run dbctx cinepipe first, then run this script again.")
+# Supabase is the source of truth. A change made on the laptop would be
+# removed by the next sync, so this script only runs against Supabase.
+if not DB_PARAMS["host"].endswith((".supabase.com", ".supabase.co")):
+    print(f"Error: this script only runs on Supabase, but PGHOST is '{DB_PARAMS['host']}'.")
+    print("Run dbctx supabase first, then run this script again.")
     sys.exit(1)
 
 REQUEST_DELAY = 0.3
@@ -147,7 +148,7 @@ def main():
         for media_type, title, tmdb_id, reason in failed:
             print(f"  - {title} ({media_type}, ID {tmdb_id}): {reason}")
     if saved:
-        print("\nNext: run sync_supabase.py to send the new posters to Supabase.")
+        print("\nNext: run sync_supabase.py to copy the new posters to your laptop.")
 
 
 if __name__ == "__main__":
