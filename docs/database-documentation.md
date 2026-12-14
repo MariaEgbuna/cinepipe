@@ -2,7 +2,7 @@
 
 A PostgreSQL database that logs everything I watch: series and movies. Kdramas, j-dramas and anime are not treated as separate types. They are series or movies, with a country on each title.
 
-This document describes what is in this repo: the SQL files in `sql/` and the Python scripts in `py/`. I also keep a second copy of the database online, and `py/sync_supabase.py` keeps it up to date. The Bash helpers and scheduled jobs around it are tied to my own machine and are not part of the repo, so they only get a short mention at the end (see [Beyond this repo](#10-beyond-this-repo)).
+This document describes what is in this repo: the SQL files in `sql/` and the Python scripts in `py/`. The database runs on Supabase, which is the source of truth, and `py/sync_supabase.py` copies it to a local database as a backup. The Bash helpers and scheduled jobs around it are tied to my own machine and are not part of the repo, so they only get a short mention at the end (see [Beyond this repo](#10-beyond-this-repo)).
 
 ## Contents
 
@@ -35,10 +35,11 @@ The data is split into schemas, which are folders that group related tables.
 
 **How data moves through the system**
 
-1. A title is added to the catalogue, usually by a script that looks it up on TMDB (The Movie Database).
+1. A title is added to the catalogue, usually from the app, which looks it up on TMDB (The Movie Database). A script can do the same.
 2. Each watch is logged. A series is logged one season at a time. A movie is logged once per watch. A rewatch gets its own row.
 3. Database triggers tidy and check every row before it is saved (see section 5).
 4. Views turn the logs into answers: what I am watching, where each title stands, and how my ratings changed (see section 7).
+5. All of this happens on Supabase. The local copy only receives it (see section 8).
 
 ---
 
@@ -46,14 +47,14 @@ The data is split into schemas, which are folders that group related tables.
 
 1. **Set up the database.** Follow the [setup guide](getting-started.md): run the four SQL files in order, then fill the calendar.
 2. **Optional: load the sample data.** `5-sample-data.sql` adds 5 series, 7 movies and their logs, so every view has something to show.
-3. **Add a title.** Use `py/add_metadata.py` (it looks the title up on TMDB), or call the procedure yourself:
+3. **Add a title.** In the app, or with `py/add_metadata.py` against Supabase (both look the title up on TMDB). On a database of your own you can also call the procedure:
 
 ```sql
 CALL registry.add_metadata('Movie', 'Inception', 2010, 'US', 'Christopher Nolan', 148,
                            ARRAY['Action', 'Science Fiction', 'Adventure'], 27205);
 ```
 
-4. **Log a watch.** Always through a procedure, one for series and one for movies:
+4. **Log a watch.** In the app, or through a procedure, one for series and one for movies:
 
 ```sql
 CALL watchlogs.movie_watch('INC-10', 9.0, 'Mind-bending.', 'Finished', FALSE, 'Laptop',
@@ -118,6 +119,8 @@ One row per series.
 | `seasons_pre_log` | How many seasons, counted from Season 1, I watched before logging started. Default 0 |
 | `log_status` | Logged if at least one log exists, otherwise Backlog (kept up to date by a trigger) |
 | `tmdb_id` | The TMDB number. Must be unique. This is how duplicates are caught |
+| `synopsis` | TMDB's short description |
+| `poster_path` | The end of the TMDB image address, like `/abc123.jpg`. The picture itself is never stored |
 | `last_updated` | Refreshed on every change |
 | `latest_log_id` | Newest log of this series (kept up to date by a trigger) |
 
@@ -134,7 +137,7 @@ Example row (Bob's Burgers from the sample data):
 
 ### registry.movie_metadata
 
-One row per movie. It has the same ideas as the series table, with these columns: `movie_id`, `movie_code` (unique), `title`, `year_released`, `country`, `director`, `runtime_mins`, `genres`, `tmdb_id` (unique), `log_status`, `last_updated` and `latest_log_id`. There is no seasons or platform information. Movies have no `seasons_pre_log`, so there is no way to mark a movie as watched before logging.
+One row per movie. It has the same ideas as the series table, with these columns: `movie_id`, `movie_code` (unique), `title`, `year_released`, `country`, `director`, `runtime_mins`, `genres`, `synopsis`, `poster_path`, `tmdb_id` (unique), `log_status`, `watched_pre_log`, `last_updated` and `latest_log_id`. There is no seasons or platform information. `watched_pre_log` is true for a movie I watched before logging started. It does the job `seasons_pre_log` does for a series.
 
 ### watchlogs.series_log
 
@@ -184,14 +187,7 @@ How to restore from it is in the [system audit](system-audit.md).
 
 ### public.sync_state
 
-Used only by `sync_supabase.py`. It remembers how far each sync has got, so the next run copies only what is new. It is needed on the local database only.
-
-| Column | Stores |
-|---|---|
-| `table_name` | What was synced: `movie_metadata`, `series_metadata` or `metadata_deletions` (copied up), and `movie_log_from_supabase`, `movie_deletions_from_supabase`, `series_log_from_supabase` or `series_deletions_from_supabase` (copied down). The old `series_log` and `log_deletions` rows are no longer used |
-| `last_synced` | The newest change already copied. A table with no row yet starts from 1970, so its first sync copies everything |
-
-Setting a row back to `1970-01-01` makes the next sync copy that whole table again. For the copied-up tables that overwrites the online rows with the local ones. For `movie_log_from_supabase` and `series_log_from_supabase` it overwrites the local watches with the online ones.
+Not used any more. An earlier sync copied data both ways and kept its place here. The current `sync_supabase.py` compares the two databases row by row, so it never reads or writes this table. It is still created by `1-tables.sql`.
 
 ### Indexes
 
@@ -206,7 +202,7 @@ A trigger is a rule that runs by itself whenever a row is added, changed or dele
 | Function | Runs | What it does |
 |---|---|---|
 | `registry.fn_process_metadata` | Before insert or update on both metadata tables | Cleans text and makes the code (see below) |
-| `watchlogs.fn_process_log_entry` | Before insert or update on both logs | Checks the entry and fills in status, dates, pace and verdict (see below). It skips the rewatch check while the sync is copying rows in |
+| `watchlogs.fn_process_log_entry` | Before insert or update on both logs | Checks the entry and fills in status, dates, pace and verdict (see below) |
 | `watchlogs.fn_sync_media_status` | After any change to a log | Sets the title's `log_status` to Logged if it has any log, or Backlog if none |
 | `watchlogs.fn_sync_latest_log` | After any change to a log | Sets `latest_log_id` to the highest `log_id` of the title. Newest means highest id, not latest date |
 | `archive.fn_audit_deletions` | After a delete on any of the four main tables | Saves the deleted row to the recycle bin |
@@ -219,6 +215,7 @@ The full list of 13 triggers and the query to check them is in the [system audit
 - **Titles:** trimmed and Title Cased. A letter right after an apostrophe is lowercased (Bob's, not Bob'S). II, III and IV are kept as capitals, and Vs becomes vs.
 - **Genres:** split on `&`, trimmed and Title Cased. Any spelling of Sci-Fi becomes SciFi. Duplicates are removed.
 - **Other fields:** a series platform is uppercased. A movie director is Title Cased, and a movie country is uppercased.
+- **Initials:** single letters between full stops become capitals in titles and directors (J.C.).
 - **Codes:** made on insert only. The code is the first 3 letters of the title (ignoring a leading The, A or An, and anything that is not a letter or number, padded with X if short) plus the last 2 digits of the year. Bob's Burgers from 2011 becomes `BOB-11`. If that code is already used by any movie or series, a number is added, like `KIL-23-1`.
 - **Timestamp:** `last_updated` is refreshed on every update.
 
@@ -232,12 +229,12 @@ The full list of 13 triggers and the query to check them is in the [system audit
 
 **Rewatch flag.** When a log is added, or its status changes to Finished or Ongoing, the trigger sets `is_rewatch` to true if:
 
-- Movie: another Finished or Ongoing log of that movie exists.
+- Movie: it is marked `watched_pre_log`, or another Finished or Ongoing log of that movie exists.
 - Series: the season number is within `seasons_pre_log`, or another Finished or Ongoing log of that season exists.
 
 A flag already set to true is never switched back to false.
 
-**While the sync runs.** `sync_supabase.py` switches the rewatch check off for the rows it copies, so a copied log keeps the flag it has in the source database. It does this by setting `cinepipe.syncing` to `on` for one batch, until that batch is saved. Every other rule still applies, and normal logging is not affected. The switch exists because an edited log arrives on the online copy as an insert. Without it, the trigger would see a later rewatch of the same title there and turn a first watch into a rewatch. The new version of `fn_process_log_entry` has to be installed on both databases for this to work. The same switch is used when movie and series watches are copied down to the local database.
+**While the sync runs.** None of these rules run on the local database while `sync_supabase.py` copies rows into it. The script turns triggers off for its own transaction, so each row arrives exactly as it is on Supabase. The `cinepipe.syncing` switch still in `3-triggers.sql` belonged to the old sync, and nothing sets it now.
 
 **Series status rules** (checked in this order)
 
@@ -270,7 +267,9 @@ Episodes watched are capped at the season total. This means a season only become
 
 ## 6. Procedures
 
-A procedure is a saved action that is run with `CALL`. All writes go through these. The Python scripts call `add_metadata`, `set_poster` and `set_synopsis` for me.
+A procedure is a saved action that is run with `CALL`. New titles go through `add_metadata`, whether they come from the app or a script.
+
+The app has its own functions in the `app` schema, kept in the [app repo](https://github.com/MariaEgbuna/cinepipe-app/tree/main/sql). Some reuse the procedures below (adding and removing a title), and others change the tables directly (logging and deleting watches, refreshing a title). The triggers in section 5 apply in every case.
 
 | Procedure | Purpose | Notes |
 |---|---|---|
@@ -296,11 +295,11 @@ A view is a saved question that always shows fresh answers. Most live in `watchl
 | View | One row per | Shows |
 |---|---|---|
 | `v_series_watchlist` | Season I am in the middle of (Ongoing or On-Hold, newest log) | Episodes watched, season size, percent complete, device. Sorted by percent complete |
-| `v_movie_watchlist` | Ongoing movie log | Title, dates, rewatch flag, status, device |
+| `v_movie_watchlist` | Ongoing movie log | Title, dates, rating, rewatch flag, status, device |
 | `registry.v_series_status` | Series | Progress like `3 / 5` and a status (see below) |
-| `registry.v_movie_status` | Movie | Runtime, log status and watch status. Movies with no logs show Pending |
+| `registry.v_movie_status` | Movie | Runtime, log status and watch status. A movie with no logs shows Pending, or Pre-Watched if `watched_pre_log` is set |
 
-**v_series_status labels** (checked in this order): Watching (a first watch is Ongoing), Rewatching (a rewatch is Ongoing), Caught Up (every aired season done and the show is still Returning), Finished (every season done), Dropped, Pending (some seasons done, not all), Not Started. Seasons done is the larger of `seasons_pre_log` and the highest season I finished.
+**v_series_status labels** (checked in this order): Watching (a first watch is Ongoing), Rewatching (a rewatch is Ongoing), Caught Up (every aired season done and the show is still Returning), Finished (every season done), Dropped (a season I never got through), Pending (some seasons done, not all), Not Started. Seasons done is the larger of `seasons_pre_log` and the highest season I finished.
 
 ### Rating changes
 
@@ -371,7 +370,7 @@ The monthly views count by start date, so a movie or season is counted in the mo
 
 ## 8. Python scripts
 
-Five scripts in `py/` talk to the TMDB API. They need a TMDB API key and a database login, which they read from environment variables, so nothing private is stored in the code. The [setup guide](getting-started.md) shows how to set them up. The sixth script, `sync_supabase.py`, does not use TMDB and is described at the end of this section.
+Five scripts in `py/` talk to the TMDB API. They only run against Supabase: they stop if `PGHOST` is not a Supabase address, because a change made on the laptop would be undone by the next sync. They need a TMDB API key and the Supabase database login, which they read from environment variables, so nothing private is stored in the code. The [setup guide](getting-started.md) shows how to set them up. The sixth script, `sync_supabase.py`, does not use TMDB and is described at the end of this section.
 
 | Script | Purpose |
 |---|---|
@@ -385,31 +384,44 @@ Five scripts in `py/` talk to the TMDB API. They need a TMDB API key and a datab
 |---|---|---|
 | `TMDB_API_KEY` | Your TMDB key | None, required |
 | `PGPASSWORD` | Database password | None, required |
-| `PGDATABASE`, `PGUSER`, `PGHOST`, `PGPORT` | Database connection | `cinepipe`, `postgres`, `localhost`, `5432` |
+| `PGHOST` | Supabase database address | `localhost`, which the scripts refuse, so it must be set |
+| `PGDATABASE`, `PGUSER`, `PGPORT` | Rest of the connection | `cinepipe`, `postgres`, `5432`. Set the first two to your Supabase values |
 
 **add_metadata.py** searches TMDB and lists up to 10 matches to choose from. It stops if the `tmdb_id` already exists. It then fetches the details and maps them:
 
 - Movie: year, first production country, runtime and director.
 - Series: first origin country, seasons, episodes, average episode length, and the first network (or production company) as the platform. TMDB status maps as Returning Series to Returning, In Production to Returning, Ended to Ended and Canceled to Cancelled. The year completed is set for Ended and Cancelled shows.
 - For a series it also asks how many seasons were watched before logging.
+- For a movie it asks whether it was watched before logging, unless `--seen` or `--new` is given.
 
-It shows a summary, asks for confirmation and then calls `add_metadata`. Exit codes: 0 registered, 2 duplicate skipped, 3 aborted, anything else is an error.
+It shows a summary, asks for confirmation, calls `add_metadata`, then saves the synopsis and poster. Exit codes: 0 registered, 2 duplicate skipped, 3 aborted, anything else is an error.
 
-**update_series.py and update_all.py** refresh title, seasons, episodes, status, year released and year completed. They count only seasons that have already started airing. They never lower the season count below what is stored (the "Frieren Rule"), so a manual override survives. Other TMDB statuses map as Planned to Returning, and Pilot or anything unknown to TBD. `update_all.py` pauses half a second between titles and prints a list of any failures at the end.
+**update_series.py and update_all.py** refresh title, seasons, episodes, status, year released and year completed. They count only seasons that have already started airing. They never lower the season count below what is stored (the "Frieren Rule"), so a manual override survives. Other TMDB statuses map as Planned to Returning, and Pilot or anything unknown to TBD. `update_all.py` pauses half a second between titles and prints a list of any failures at the end. The app's **Refresh from TMDB** does a similar job for one title, but it never changes the title, and it also fills in posters, synopses and blank details.
 
-**backfill-poster.py and backfill-synopsis.py** go through every movie and series that has a `tmdb_id` but no poster (or no synopsis) saved, ask TMDB for it and save it with `set_poster` (or `set_synopsis`). They wait 0.3 seconds between titles. At the end they list the titles TMDB has nothing for and any that failed. They only run on the local database and stop if `PGHOST` is anything other than `localhost` or `127.0.0.1`, because the sync sends the new posters and synopses online afterwards.
+**backfill-poster.py and backfill-synopsis.py** go through every movie and series that has a `tmdb_id` but no poster (or no synopsis) saved, ask TMDB for it and save it with `set_poster` (or `set_synopsis`). They wait 0.3 seconds between titles. At the end they list the titles TMDB has nothing for and any that failed.
 
-**sync_supabase.py** syncs the local database with the online copy. Movie and series watches travel down, from Supabase to local, because they are logged in the app. Titles travel up, from local to Supabase. It does not use the `PG` variables. It reads `LOCAL_PASSWORD`, `SUPABASE_USER`, `SUPABASE_PASSWORD` and `SUPABASE_HOST` from `~/.psql_secrets.env`, and always uses the local database `cinepipe` on `localhost`. It works in this order:
+### sync_supabase.py
 
-1. Movie watches, then series seasons, down. Deleted watches are removed locally, using the online recycle bin. Then every watch whose `last_updated` is later than the saved time is copied, matched by its log id. A watch that is online but missing locally is copied too, so a restored watch arrives. Afterwards the id counter of the log table is moved up to the highest id on both sides, so a new row never reuses an id. On the very first run for each kind, watches that are in the online recycle bin and no longer online are also removed locally.
-2. The two metadata tables, up. A row is sent if its `last_updated` is later than the time saved in `sync_state`. It is matched by its id, so an existing online row with that id is overwritten. Watches go first because a title's `log_status` comes from them.
-3. Deleted series and movies (the titles), read from the recycle bin table and removed online in the same way. Watches are not deleted this way, because they are deleted in the app.
+This script makes the local database match Supabase. It only reads Supabase, over a read-only connection, and copies four tables (movies, series, movie watches and series seasons) plus any calendar dates the laptop is missing. It does not use the `PG` variables. It reads `LOCAL_PASSWORD`, `SUPABASE_USER`, `SUPABASE_PASSWORD` and `SUPABASE_HOST` from `~/.psql_secrets.env`, and always uses the local database `cinepipe` on `localhost`, as the user `postgres`.
 
-`python py/sync_supabase.py --check` changes nothing. It lists movie watches and series seasons that are only local, only online or different, and ends with READY or NOT READY.
+```bash
+python3 py/sync_supabase.py --preview          # show what would change, change nothing
+python3 py/sync_supabase.py                    # run the sync
+python3 py/sync_supabase.py --allow-removals   # let through removals it has warned about
+```
 
-Each step is saved on its own, and its `sync_state` time moves forward only after it succeeds. If one step fails it prints the error and the next one carries on. Because rows are matched by id, a local edit to a movie watch or a series season is overwritten by the online version on the next run, and anything added directly to the online copy of the titles can be overwritten by a local row with the same id.
+How it works:
 
-**Logging watches.** Because movie and series watches start on Supabase, do not use `movie_watch`, `series_watch` or `remove_log` in the local database. A watch added there is never sent up, and a later app watch could be given the same id.
+1. **Compares.** It reads both sides and lists what it will add, change and remove.
+2. **Checks.** It stops if Supabase returns an empty table that has rows locally, or if the two databases have different columns. It also stops if a row exists only on the laptop and is not in the Supabase recycle bin, or if one run would remove more than 10 rows from a table (or 5% of it, whichever is larger). Those last two can be let through with `--allow-removals`, after reading the list.
+3. **Copies.** Rows are copied exactly, with triggers off. A copy of each removed row goes into the local recycle bin.
+4. **Proves it.** It reads the local tables again and saves only if they are identical to Supabase. Otherwise nothing is changed.
+
+Afterwards it moves the local id counters up to the highest id.
+
+**Change things on Supabase only.** A local edit is overwritten by the next sync, and a row added only on the laptop stops the sync until you deal with it. A restore from the recycle bin done only on the laptop is undone too.
+
+The sync copies data, not structure. When a table, trigger or view changes, run the SQL on both databases.
 
 ---
 
@@ -419,7 +431,7 @@ The SQL is split into six files. The first four must be run in this order. File 
 
 | File | Contains |
 |---|---|
-| `sql/1-tables.sql` | Schemas, tables and indexes, plus `sync_state` for the sync script |
+| `sql/1-tables.sql` | Schemas, tables and indexes, plus the unused `sync_state` table |
 | `sql/2-procedures.sql` | The eight procedures |
 | `sql/3-triggers.sql` | All trigger functions and triggers, plus a one-time backfill of `latest_log_id` |
 | `sql/4-views.sql` | All fourteen views. `v_season_rating_changes` comes before `v_series_rating_changes` |
@@ -430,14 +442,14 @@ The SQL is split into six files. The first four must be run in this order. File 
 
 ## 10. Beyond this repo
 
-Movie and series watches are logged in the app, so Supabase is where they start, and the local database is their backup. Titles are still added locally. `py/sync_supabase.py` (see section 8) copies watches down and titles up every couple of days, with a dated backup taken first. A handful of Bash functions wrap everyday jobs like switching between the two databases, and cron schedules the backups and the sync. Those, and the secrets file the sync reads, are specific to my machine, so they are not in this repo. The practical effect is that I log watches in the app and add titles locally, and each sync brings the other copy up to date.
+Titles and watches both start on Supabase, mostly through the app, and the local database is their backup. `py/sync_supabase.py` (see section 8) brings it up to date every couple of days, with a dated backup taken first. A handful of Bash functions wrap everyday jobs like switching between the two databases, and cron schedules the backups and the sync. Those, and the secrets file the sync reads, are specific to my machine, so they are not in this repo.
 
 ---
 
 ## 11. Known quirks
 
 - **Seasons watched before logging count as rewatches.** The trigger flags any season within `seasons_pre_log` as a rewatch, even on its first logged watch. That is why such a log appears in the rating-change views, labelled Not Logged.
-- **Movies have no pre-log marker.** A movie rewatched with no earlier rated log is labelled Not Logged, even if the original was logged but dropped.
+- **Not Logged can be misleading for movies.** A movie rewatch with no earlier rated log is labelled Not Logged, even if an earlier watch was logged but dropped.
 - **`seasons_pre_log` is a single number.** It assumes the pre-log seasons are always 1 to N. Skipped seasons cannot be described.
 - **Rating-change views need ratings.** An unrated Ongoing rewatch does not appear until it is rated or dropped.
 - **v_movie_status with several logs.** The watch status shown is the one that sorts last alphabetically, not the newest.

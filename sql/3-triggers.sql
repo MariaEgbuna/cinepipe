@@ -283,11 +283,9 @@ WHERE sm.series_id = sub.series_id;
 -- ║                rewatches even on their first logged watch,   ║
 -- ║                so the rating views show them as (Not Logged).║ 
 -- ║				The same goes for a movie with watched_pre_log║
--- ║  SYNC          The sync script sets cinepipe.syncing to on   ║
--- ║                for its own transaction. While it is on, the  ║
--- ║                rewatch flag is not worked out again and      ║
--- ║                last_updated is not changed, so a copied row  ║
--- ║                keeps the source database's values.           ║
+-- ║  SYNC          The cinepipe.syncing checks are from the      ║
+-- ║                old sync. sync_supabase.py now turns          ║
+-- ║                triggers off, so nothing sets it.             ║
 -- ╚══════════════════════════════════════════════════════════════╝
 CREATE OR REPLACE FUNCTION watchlogs.fn_process_log_entry()
 RETURNS trigger AS $$
@@ -296,7 +294,7 @@ DECLARE
     v_max_seasons INT;
     v_pre_log INT;
     v_movie_pre_log BOOLEAN := FALSE;
-    -- On while sync_supabase.py copies rows in (see the SYNC note above)
+    -- From the old sync, never on now (see the SYNC note above)
     v_syncing BOOLEAN := COALESCE(current_setting('cinepipe.syncing', true), '') = 'on';
 BEGIN
     -- Block future dates
@@ -430,7 +428,7 @@ BEGIN
 	END IF; 
 
     -- Update Timestamp
-    -- A synced row keeps the time it has in the source database
+    -- (the v_syncing part is from the old sync)
     IF TG_OP = 'UPDATE' AND NOT v_syncing THEN
         NEW.last_updated := CURRENT_TIMESTAMP;
     END IF;
@@ -476,8 +474,8 @@ FOR EACH ROW EXECUTE FUNCTION watchlogs.fn_process_log_entry();
 -- ║                with the same title and year as another one   ║
 -- ║                gets the next number too. Duplicates are      ║
 -- ║                stopped by the unique rule on tmdb_id.        ║
--- ║  SYNC          While cinepipe.syncing is on, the row is      ║
--- ║                saved exactly as sent. Nothing above runs.    ║
+-- ║  SYNC          The cinepipe.syncing check is from the        ║
+-- ║                old sync. Nothing sets it now.                ║
 -- ║  TRIGGERS      trg_process_series_metadata,                  ║
 -- ║                trg_process_movie_metadata                    ║
 -- ║  NOTE          The added number is counted within each       ║
@@ -502,7 +500,7 @@ DECLARE
     -- Initials (J.C., S.H.I.E.L.D.)
     v_parts         TEXT[];
 BEGIN
-    -- While the sync is copying, save the row exactly as it was sent:
+    -- From the old sync, never on now. It saved the row as sent:
     -- no re-capitalising, no new code, no new last_updated
     IF COALESCE(current_setting('cinepipe.syncing', true), '') = 'on' THEN
         RETURN NEW;

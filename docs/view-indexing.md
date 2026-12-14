@@ -21,7 +21,7 @@ The main view powering the series dashboard in Power BI. It lives in the `regist
 | `Rewatching` | A rewatch of a season is in progress |
 | `Caught Up` | Every season out so far is done, and the show is still airing |
 | `Finished` | Every season is done, and the show is no longer airing |
-| `Dropped` | I dropped a season |
+| `Dropped` | I dropped a season and never got through it |
 | `Pending` | Some seasons are done, but not all |
 | `Not Started` | Nothing watched yet |
 

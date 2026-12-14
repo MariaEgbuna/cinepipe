@@ -9,6 +9,7 @@ SELECT * FROM watchlogs.series_log AS sl;
 -- ============================================================
 -- ADD METADATA
 -- ============================================================
+-- Normally done in the app. On your own setup, run these on Supabase only.
 
 -- Add a Movie
 CALL registry.add_metadata(
@@ -43,9 +44,9 @@ CALL registry.add_metadata(
 -- LOG A WATCH
 -- ============================================================
 
--- NOTE: movie and series watches are logged in the app now. Do not use
--- movie_watch or series_watch on the local database: the watch is never
--- sent up, and a later app watch could be given the same id.
+-- NOTE: Supabase is the source of truth. Run anything that adds, logs or
+-- deletes there, never on the local backup: the next sync would undo it or
+-- stop. Watches are normally logged in the app.
 
 -- Log a Movie (Ongoing)
 CALL watchlogs.movie_watch(

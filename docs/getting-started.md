@@ -30,7 +30,7 @@ Don't create **ANY** schemas by hand. The first SQL file creates `registry`, `wa
 
 Run the SQL files in this exact order. Each file depends on the one before it, so running them out of order will cause errors.
 
-1. `1-tables.sql`: Creates the three schemas, the calendar table, the catalogue and log tables, constraints, foreign keys, indexes (including the GIN indexes for genres), the recycle bin tables, and `sync_state`, which only the sync script uses.
+1. `1-tables.sql`: Creates the three schemas, the calendar table, the catalogue and log tables, constraints, foreign keys, indexes (including the GIN indexes for genres), the recycle bin tables, and `sync_state`, which nothing uses any more.
 2. `2-procedures.sql`: Installs the stored procedures used as the write API.
 3. `3-triggers.sql`: Installs the trigger functions and attaches the triggers (cleaning, checks, status automation, audit logging, timestamps).
 4. `4-views.sql`: Creates the views for lists, statistics and rating changes. `v_season_rating_changes` has to exist before `v_series_rating_changes`, and the file already runs them in that order.
@@ -140,13 +140,15 @@ Use it on an empty database only. If any series or movie already exists, the scr
 
 ## 5. Using the System
 
-Once the SQL files are loaded and verified, the database is fully operational. Data is written through the stored procedures, using any PostgreSQL client (psql, DBeaver, etc.). If you'd rather not type the details of every title yourself, the Python scripts in the next step fetch them from TMDB and call the same procedures for you.
+Once the SQL files are loaded and verified, the database is fully operational. Data is written through the stored procedures, using any PostgreSQL client (psql, DBeaver, etc.).
+
+If you also run the database on Supabase with the [app](https://github.com/MariaEgbuna/cinepipe-app), treat Supabase as the source of truth: add, log and delete there only, and use the local database as a backup (see [the sync script](database-documentation.md#8-python-scripts)).
 
 ---
 
 ## 6. Optional: The Python Scripts
 
-Five of the scripts in `py/` fetch information from [TMDB](https://www.themoviedb.org) (The Movie Database), so you need a TMDB API key to use them. The database works fine without them. The sixth, `sync_supabase.py`, only matters if you keep a second copy of the database online. It is not covered here.
+Five of the scripts in `py/` fetch information from [TMDB](https://www.themoviedb.org) (The Movie Database), so you need a TMDB API key to use them. **They only run against a database on Supabase.** If your database is only local, skip this step and use the procedures. The sixth script, `sync_supabase.py`, copies a Supabase database down to a local one, and is described in the [full documentation](database-documentation.md#8-python-scripts).
 
 | Script | What it does |
 |---|---|
@@ -166,16 +168,20 @@ pip install psycopg2-binary requests
 
 2. **A TMDB API key.** Create a free account on themoviedb.org, then request an API key from the API section of your account settings. The scripts use the standard (v3) API key. Treat the key like a password and never commit it to a repository.
 
-3. **Environment variables.** The scripts read the database login and the key from environment variables, so nothing private is stored in the code. On Linux or macOS:
+3. **Environment variables.** The scripts read the database login and the key from environment variables, so nothing private is stored in the code. Take the database values from your Supabase project's **Connect** panel. On Linux or macOS:
 
 ```bash
 export TMDB_API_KEY="your_tmdb_key"
+export PGHOST="your_supabase_host"        # ends in .supabase.com or .supabase.co
+export PGPORT="5432"
+export PGDATABASE="postgres"
+export PGUSER="your_supabase_user"
 export PGPASSWORD="your_database_password"
 ```
 
-On Windows PowerShell, use `$env:TMDB_API_KEY = "your_tmdb_key"` and `$env:PGPASSWORD = "your_database_password"`.
+On Windows PowerShell, use the form `$env:TMDB_API_KEY = "your_tmdb_key"` for each one.
 
-The scripts also read `PGDATABASE`, `PGUSER`, `PGHOST` and `PGPORT`. If you don't set them, they default to the database `cinepipe`, the user `postgres`, `localhost` and port `5432`. Some of the scripts' error messages point to the author's own setup. A message about `~/.psql_secrets.env` only means `TMDB_API_KEY` isn't set, and a message that mentions `dbctx` only means `PGPASSWORD` isn't set. Setting the variables above fixes both.
+A script stops if `PGHOST` is not a Supabase address. Some error messages point to the author's own setup. A message about `~/.psql_secrets.env` only means `TMDB_API_KEY` isn't set, and a message that mentions `dbctx` means `PGPASSWORD` isn't set or `PGHOST` isn't a Supabase address. Setting the variables above fixes these.
 
 **Running them**
 
@@ -188,8 +194,8 @@ python3 py/backfill-poster.py
 python3 py/backfill-synopsis.py
 ```
 
-`add_metadata.py` shows up to 10 matches from TMDB, asks you to pick one, and (for a series) asks how many seasons you watched before logging started. It then shows a summary and asks for a final `y` before saving anything. You can also pass a TMDB id instead of a title. Titles that are already in the database are skipped.
+`add_metadata.py` shows up to 10 matches from TMDB and asks you to pick one. For a series it asks how many seasons you watched before logging started. For a movie it asks whether you watched it before logging, unless you add `--seen` or `--new` to the command. It then shows a summary and asks for a final `y` before saving anything. You can also pass a TMDB id instead of a title. Titles that are already in the database are skipped.
 
 `update_series.py` searches your own database for the title, lets you pick the series, then updates its seasons, episode count and status from TMDB. It never lowers a season count that is already stored, so a number you set by hand is safe.
 
-The two `backfill` scripts look for every title with no poster (or no synopsis), fetch it from TMDB and save it. They need no questions answered, and they refuse to run unless `PGHOST` is `localhost` (or `127.0.0.1`).
+The two `backfill` scripts look for every title with no poster (or no synopsis), fetch it from TMDB and save it. They need no questions answered.

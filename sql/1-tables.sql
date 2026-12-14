@@ -316,14 +316,12 @@ SELECT setval(pg_get_serial_sequence('watchlogs.movie_log', 'log_id'), (SELECT M
 
 -- ╔══════════════════════════════════════════════════════════════╗
 -- ║  public.sync_state                                           ║
--- ║  Tracks when each table was last synced                      ║
+-- ║  Not used any more                                           ║
 -- ╠══════════════════════════════════════════════════════════════╣
 -- ║  STORES        table name and the time it was last synced    ║
--- ║  USED BY       the weekly sync script from twc-db to         ║
--- ║                Supabase, to know what is new since the last  ║
--- ║                run                                           ║
--- ║  NOTE          Only needs to exist on twc-db, because twc-db ║
--- ║                is the source of truth.                       ║
+-- ║  USED BY       nothing. It was for the old two-way sync;     ║
+-- ║                the new one compares rows instead.            ║
+-- ║  NOTE          Kept so existing databases stay the same.     ║
 -- ╚══════════════════════════════════════════════════════════════╝
 CREATE TABLE IF NOT EXISTS public.sync_state (
     table_name  TEXT PRIMARY KEY,

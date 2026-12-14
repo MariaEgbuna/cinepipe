@@ -106,8 +106,7 @@ $procedure$;
 -- ║                or no title has that tmdb_id                  ║
 -- ║  NOTE          Only the end of the TMDB image address is     ║
 -- ║                stored, never the picture. The trigger        ║
--- ║                fn_process_metadata refreshes last_updated,   ║
--- ║                so the sync picks the change up.              ║
+-- ║                fn_process_metadata refreshes last_updated.   ║
 -- ╚══════════════════════════════════════════════════════════════╝
 CREATE OR REPLACE PROCEDURE registry.set_poster(
     p_type        TEXT,
@@ -144,7 +143,7 @@ BEGIN
         RAISE EXCEPTION 'Poster not saved: no % with tmdb_id % in the library.', v_type, p_tmdb_id;
     END IF;
  
-    -- Nothing to change, so last_updated is left alone and the sync skips this row
+    -- Nothing to change, so last_updated is left alone
     IF v_old IS NOT DISTINCT FROM v_path THEN
         RAISE NOTICE 'Poster for % is already up to date.', v_title;
         RETURN;
@@ -179,8 +178,7 @@ $procedure$;
 -- ║                Series, or no title has that tmdb_id          ║
 -- ║  NOTE          Extra spaces at the start and end of the text ║
 -- ║                are removed before saving. The trigger        ║
--- ║                fn_process_metadata refreshes last_updated,   ║
--- ║                so the sync picks the change up.              ║
+-- ║                fn_process_metadata refreshes last_updated.   ║
 -- ╚══════════════════════════════════════════════════════════════╝
 CREATE OR REPLACE PROCEDURE registry.set_synopsis(
     p_type      TEXT,
@@ -213,7 +211,7 @@ BEGIN
         RAISE EXCEPTION 'Synopsis not saved: no % with tmdb_id % in the library.', v_type, p_tmdb_id;
     END IF;
 
-    -- Nothing to change, so last_updated is left alone and the sync skips this row
+    -- Nothing to change, so last_updated is left alone
     IF v_old IS NOT DISTINCT FROM v_text THEN
         RAISE NOTICE 'Synopsis for % is already up to date.', v_title;
         RETURN;

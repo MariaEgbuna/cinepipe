@@ -2,7 +2,7 @@
 
 This is the database behind CinePipe. **[Open the app](https://cinepipe-app.vercel.app/)** · **[App code](https://github.com/MariaEgbuna/cinepipe-app)**
 
-I used to track what I watched using spreadsheets. While I was learning SQL (specifically psql), I built a database instead: it logs what I watch, when I start and finish it, and other details about each movie or show. Then I added Python and the TMDB API to fetch those details, and finally an app to log from.
+I used to track what I watched using spreadsheets. While I was learning SQL (specifically psql), I built a database instead: it logs what I watch, when I start and finish it, and other details about each movie or show. Then I added Python and the TMDB API to fetch those details, and finally an app that does the logging and adds new titles.
 
 Want the full detail? The [complete documentation](docs/database-documentation.md) covers every table, trigger, procedure and view.
 
@@ -24,12 +24,11 @@ The views also show what I'm in the middle of watching, where each series and mo
 ## How The Pieces Connect
 
 ```
-TMDB → Python scripts → local database ── titles ──→ Supabase ←── app
-                              ↑                          │
-                              └───────── watches ────────┘
+TMDB ──→ app and Python scripts ──→ Supabase ──→ py/sync_supabase.py ──→ local database
+                                  (source of truth)                          (backup)
 ```
 
-The database lives in two places: a local copy and an online one on Supabase. Titles start locally and are copied up. Watches are logged in the app, so they start on Supabase, and `py/sync_supabase.py` copies them down to the local copy, which is their backup. The backups and the schedule around it are specific to my machine, so they aren't in this repo.
+The database lives in two places. **Supabase is the source of truth:** titles are added there, watches are logged there, and every change happens there. The copy on my laptop is the backup. `py/sync_supabase.py` makes it match Supabase, and never changes anything on Supabase. The scheduled jobs and file backups around it are specific to my machine, so they aren't in this repo.
 
 * * *
 
@@ -45,17 +44,17 @@ The database lives in two places: a local copy and an online one on Supabase. Ti
 | `series_log` | One row per season I watch. A rewatch gets its own row. |
 | `movie_log` | One row per movie watch. |
 | `metadata_audit`, `log_audit` | A copy of every deleted row, saved as JSONB. My recycle bin. |
-| `sync_state` | How far each sync has got. Only `py/sync_supabase.py` uses it. |
+| `sync_state` | Left over from an earlier two-way sync. Nothing uses it now. |
 
 * * *
 
 ## How It Works
 
-**Writing data.** I decided early on that I wouldn't write directly to any table by hand. Titles are added through stored procedures: `add_metadata` registers a new show or movie. Watches are logged from the app, through [its own database functions](https://github.com/MariaEgbuna/cinepipe-app/blob/main/sql/app-logging.sql). The triggers apply the same rules either way. Without the app, use `series_watch` and `movie_watch`.
+**Writing data.** I decided early on that I wouldn't write directly to any table by hand. The app adds, refreshes and removes titles, and logs watches, through its own database functions ([titles](https://github.com/MariaEgbuna/cinepipe-app/blob/main/sql/app-library.sql), [watches](https://github.com/MariaEgbuna/cinepipe-app/blob/main/sql/app-logging.sql)). Without the app, use `add_metadata`, `series_watch` and `movie_watch`. The triggers apply the same rules either way.
 
 **Triggers.** Trigger functions run in the background whenever data changes. They tidy titles and genres, build a short code for each title (like `BOB-11` for Bob's Burgers, 2011), flag rewatches, work out whether a season is finished, turn a rating into a verdict like Good or Excellent, and copy every deleted row into the recycle bin.
 
-**Python.** The scripts in `py/` talk to the TMDB API, except `sync_supabase.py`, which only moves data between my two databases. They read the database login from the standard PostgreSQL environment variables (`PGDATABASE`, `PGUSER`, `PGPASSWORD`, `PGHOST`, `PGPORT`) and the TMDB key from `TMDB_API_KEY`, so nothing private is in the code.
+**Python.** Five scripts in `py/` talk to the TMDB API. They only run against Supabase, and read the database login from the standard PostgreSQL environment variables (`PGDATABASE`, `PGUSER`, `PGPASSWORD`, `PGHOST`, `PGPORT`) and the TMDB key from `TMDB_API_KEY`. The sixth, `sync_supabase.py`, copies Supabase to the local database and reads its logins from a file in my home folder. Nothing private is in the code.
 
 * * *
 
@@ -76,7 +75,7 @@ cinepipe/
 │   ├── update_all.py        -- Refreshes every series from TMDB
 │   ├── backfill-poster.py   -- Fills in missing posters from TMDB
 │   ├── backfill-synopsis.py -- Fills in missing synopses from TMDB
-│   └── sync_supabase.py     -- Syncs with Supabase: watches down, titles up
+│   └── sync_supabase.py     -- Copies Supabase down to the local backup
 ├── docs/
 ├── images/
 └── README.md
@@ -99,7 +98,7 @@ To set it up, run files 1 to 4 in order, because each one depends on the one bef
 
 ## Tech Stack
 
-- **Database:** PostgreSQL 17, with a Supabase mirror
+- **Database:** PostgreSQL on Supabase, with a local PostgreSQL 17 backup
 - **Database Language:** SQL / PL/pgSQL
 - **Scripting:** Python 3
 - **External API:** TMDB API

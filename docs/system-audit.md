@@ -19,6 +19,8 @@ The procedures `remove_log` and `remove_metadata` are the safe way to delete. `r
 
 ## 2. Restoring a Deleted Record
 
+If you use Supabase, restore there (in the SQL Editor). A restore done only on the laptop is undone by the next sync. The local bin also gets a copy of anything the sync removes from the laptop.
+
 Ready-made restore queries live in one place, a view called the admin toolbox:
 
 ```sql
@@ -175,7 +177,7 @@ For a finished movie, `watch_pace` is `Normal` if it ended the day it started, `
 
 ### Rows copied in by the sync
 
-The sync script sets `cinepipe.syncing` to `on` for one batch of rows, until the batch is saved. It does this on the online copy when it sends rows up, and on the local database when it copies movie and series watches down. While it is on, the trigger skips the rewatch check only, so a copied row keeps the rewatch flag it was sent with. Status, dates, pace, verdict and every check below still run. Without this, the receiving database could turn an edited first watch into a rewatch. The updated function must be installed on both databases.
+The sync turns triggers off while it copies Supabase to the local database, so none of these rules run on copied rows. Each row arrives exactly as Supabase has it. See [the sync script](database-documentation.md#sync_supabasepy).
 
 ### Checks that reject a save
 
