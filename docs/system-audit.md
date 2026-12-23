@@ -13,7 +13,7 @@ When a row is deleted from one of the four main tables, the `fn_audit_deletions`
 | `series_metadata`, `movie_metadata` | `archive.metadata_audit` | `entity_id` (the series or movie id), `content_type` (series or movie), `deleted_at`, `deleted_by`, and the full row in `original_data` |
 | `series_log`, `movie_log` | `archive.log_audit` | `log_id`, `entity_id`, `content_type`, `deleted_at`, `deleted_by`, and the full row in `row_data` |
 
-The procedures `remove_log` and `remove_metadata` are the safe way to delete. `remove_log` refuses to delete a log that is still `Ongoing`, and `remove_metadata` refuses to delete a title that has an `Ongoing` log. A series or movie that still has any logs cannot be deleted until its logs are gone.
+Watches are deleted in the app. To remove a title, `remove_metadata` is the safe way: it refuses if the title has an `Ongoing` log, and a series or movie that still has any logs cannot be deleted until its logs are gone.
 
 ---
 
@@ -21,40 +21,47 @@ The procedures `remove_log` and `remove_metadata` are the safe way to delete. `r
 
 If you use Supabase, restore there (in the SQL Editor). A restore done only on the laptop is undone by the next sync. The local bin also gets a copy of anything the sync removes from the laptop.
 
-Ready-made restore queries live in one place, a view called the admin toolbox:
+Each query below reads the saved JSONB back into the table's row type with `jsonb_populate_record`. Replace `[ID]` (a series or movie id) or `[LOG_ID]` with the real number.
 
 ```sql
-SELECT category, tool, query FROM registry.v_admin_toolbox;
-```
-
-| Category | Tool | What it does |
-|---|---|---|
-| Recovery | Series Metadata Restore, Movie Metadata Restore | Brings back a deleted series or movie |
-| Recovery | Series Log Restore, Movie Log Restore | Brings back a deleted log |
-| Maintenance | Empty Recycle Bin | Clears both archive tables for good |
-| Maintenance | Extend Calendar Table | Adds a new year to the calendar |
-| Audit | List Functions and Triggers | Shows every function and the triggers that use it |
-| Audit | Drop Procedure Tool | Prints the commands to drop the stored procedures |
-
-Pick the restore tool you need, copy its query, and replace `[ID]` (a series or movie id) or `[LOG_ID]` with the real number. Each query reads the saved JSONB back into the table's row type with `jsonb_populate_record`. For example, the series metadata restore looks like this:
-
-```sql
+-- A series
 INSERT INTO registry.series_metadata
 SELECT * FROM jsonb_populate_record(
     NULL::registry.series_metadata,
-    (SELECT original_data || jsonb_build_object('latest_log_id', NULL)
+    (SELECT original_data FROM archive.metadata_audit
+     WHERE entity_id = [ID] AND content_type = 'series' LIMIT 1));
+
+-- A movie
+INSERT INTO registry.movie_metadata
+SELECT * FROM jsonb_populate_record(
+    NULL::registry.movie_metadata,
+    (SELECT jsonb_build_object('watched_pre_log', FALSE) || original_data
      FROM archive.metadata_audit
-     WHERE entity_id = [ID] AND content_type = 'series'
-     LIMIT 1)
-);
+     WHERE entity_id = [ID] AND content_type = 'movie' LIMIT 1));
+
+-- A series log
+INSERT INTO watchlogs.series_log
+SELECT * FROM jsonb_populate_record(
+    NULL::watchlogs.series_log,
+    (SELECT row_data FROM archive.log_audit
+     WHERE log_id = [LOG_ID] AND content_type = 'series' LIMIT 1));
+
+-- A movie log
+INSERT INTO watchlogs.movie_log
+SELECT * FROM jsonb_populate_record(
+    NULL::watchlogs.movie_log,
+    (SELECT row_data FROM archive.log_audit
+     WHERE log_id = [LOG_ID] AND content_type = 'movie' LIMIT 1));
 ```
 
-This restores the record with all original attributes intact, including the genre array. `latest_log_id` is set back to empty on purpose, because the log it pointed to may no longer exist. The audit row itself is kept as a permanent record of the deletion.
+The restored row has all its original values, including the genre list. The audit row itself is kept as a permanent record of the deletion.
+
+To empty the recycle bin for good: `TRUNCATE TABLE archive.log_audit, archive.metadata_audit;`
 
 Three things to remember:
 
 - **Restore the title before its logs.** A log cannot be put back until the series or movie it belongs to exists again.
-- **Empty Recycle Bin is permanent.** After it runs, nothing can be restored.
+- **Emptying the recycle bin is permanent.** After that, nothing can be restored.
 - **Restoring the same row twice.** If a row has been deleted, restored and deleted again, the bin holds one snapshot for each deletion. `deleted_at` tells them apart.
 
 ### Try it: delete a log and bring it back
@@ -67,22 +74,22 @@ This walkthrough uses a log of your own, so run it on test data (the sample data
 SELECT log_id, series_id, season_no, rating FROM watchlogs.series_log WHERE watch_status = 'Finished';
 ```
 
-2. Delete it with the procedure, then look in the recycle bin:
+2. Delete it, then look in the recycle bin:
 
 ```sql
-CALL watchlogs.remove_log('Series', 9);   -- use your log_id
+DELETE FROM watchlogs.series_log WHERE log_id = 9;   -- use your log_id
 
 SELECT log_id, content_type, row_data->>'rating' AS rating
 FROM archive.log_audit WHERE log_id = 9;
 ```
 
-3. Restore it with the Series Log Restore query from the toolbox, with `[LOG_ID]` replaced:
+3. Restore it with the series log query above:
 
 ```sql
 INSERT INTO watchlogs.series_log
 SELECT * FROM jsonb_populate_record(
     NULL::watchlogs.series_log,
-    (SELECT row_data FROM archive.log_audit WHERE log_id = 9 LIMIT 1)
+    (SELECT row_data FROM archive.log_audit WHERE log_id = 9 AND content_type = 'series' LIMIT 1)
 );
 ```
 
@@ -109,7 +116,7 @@ WHERE trigger_schema IN ('registry', 'watchlogs', 'public')
 ORDER BY schema_name, table_name, trigger_name, event;
 ```
 
-A healthy database returns 26 rows. That is 13 triggers, and a trigger that fires on several events shows one row for each:
+A healthy database returns 20 rows. That is 11 triggers, and a trigger that fires on several events shows one row for each:
 
 | Table | Trigger | Fires on |
 |---|---|---|
@@ -120,11 +127,9 @@ A healthy database returns 26 rows. That is 13 triggers, and a trigger that fire
 | `registry.movie_metadata` | `trg_audit_movie_metadata` | delete |
 | `watchlogs.series_log` | `trg_process_series_log` | insert, update |
 | `watchlogs.series_log` | `trg_sync_series_status` | insert, update, delete |
-| `watchlogs.series_log` | `trg_sync_series_latest_log` | insert, update, delete |
 | `watchlogs.series_log` | `trg_audit_series_log` | delete |
 | `watchlogs.movie_log` | `trg_process_movie_log` | insert, update |
 | `watchlogs.movie_log` | `trg_sync_movie_status` | insert, update, delete |
-| `watchlogs.movie_log` | `trg_sync_movie_latest_log` | insert, update, delete |
 | `watchlogs.movie_log` | `trg_audit_movie_log` | delete |
 
 If a trigger is missing, it was either not installed or was accidentally dropped. Run its `CREATE TRIGGER` statement again from `3-triggers.sql`. Don't run the whole file a second time, because the triggers that already exist would cause errors.
@@ -158,8 +163,8 @@ The rules are checked in this order:
 
 | Status | Condition | Automated result |
 |--------|-----------|-----------------|
-| `Dropped` | Set through the `series_watch` procedure | Rating cleared; `end_date` set to today if empty |
-| `On-Hold` | Set through the `series_watch` procedure | Rating and `end_date` cleared |
+| `Dropped` | Chosen when saving | Rating cleared; `end_date` set to today if empty |
+| `On-Hold` | Chosen when saving | Rating and `end_date` cleared |
 | `Finished` | `episodes_watched` equals `total_episodes` | Status set to `Finished`; `end_date` set to today if empty |
 | `Ongoing` | Anything else | Rating and `end_date` cleared |
 
@@ -169,7 +174,7 @@ The rules are checked in this order:
 
 | Status | Condition | Automated result |
 |--------|-----------|-----------------|
-| `Dropped` | Set through the `movie_watch` procedure | Rating cleared; `end_date` set to today if empty; pace `Stalled` |
+| `Dropped` | Chosen when saving | Rating cleared; `end_date` set to today if empty; pace `Stalled` |
 | `Finished` | An end date is given, or the status is `Finished` | `end_date` set to today if empty |
 | `Ongoing` | Anything else | Rating cleared |
 

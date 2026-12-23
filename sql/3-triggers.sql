@@ -10,8 +10,8 @@
 -- ║  TRIGGERS      trg_audit_series_metadata,                    ║
 -- ║                trg_audit_movie_metadata,                     ║
 -- ║                trg_audit_series_log, trg_audit_movie_log     ║
--- ║  NOTE          The Recovery tools in v_admin_toolbox restore ║
--- ║                from these copies.                            ║
+-- ║  NOTE          The restore queries in docs/system-audit.md   ║
+-- ║                use these copies.                             ║
 -- ╚══════════════════════════════════════════════════════════════╝
 CREATE OR REPLACE FUNCTION archive.fn_audit_deletions()
 RETURNS trigger AS $$
@@ -137,115 +137,6 @@ AFTER INSERT OR UPDATE OR DELETE ON watchlogs.series_log
 FOR EACH ROW EXECUTE FUNCTION watchlogs.fn_sync_media_status();
 
 -- ╔══════════════════════════════════════════════════════════════╗
--- ║  watchlogs.fn_sync_latest_log                                ║
--- ║  Keeps latest_log_id pointing at the newest log              ║
--- ╠══════════════════════════════════════════════════════════════╣
--- ║  RUNS          after a log is added, changed or deleted      ║
--- ║  WHAT IT DOES  Sets latest_log_id on the movie or series to  ║
--- ║                its highest log_id. If its last log is        ║
--- ║                deleted, the link is cleared.                 ║
--- ║  TRIGGERS      trg_sync_movie_latest_log,                    ║
--- ║                trg_sync_series_latest_log                    ║
--- ║  NOTE          Newest means the highest log_id, not the      ║
--- ║                latest date.                                  ║
--- ╚══════════════════════════════════════════════════════════════╝
-CREATE OR REPLACE FUNCTION watchlogs.fn_sync_latest_log()
-RETURNS TRIGGER AS $$
-DECLARE
-    v_id INTEGER;
-BEGIN
-    -- Movie Logic
-    IF TG_TABLE_NAME = 'movie_log' THEN
-        v_id := COALESCE(NEW.movie_id, OLD.movie_id);
-
-        UPDATE registry.movie_metadata
-        SET latest_log_id = (
-            SELECT MAX(log_id)
-            FROM watchlogs.movie_log
-            WHERE movie_id = v_id
-        )
-        WHERE movie_id = v_id;
-
-    -- Series Logic
-    ELSIF TG_TABLE_NAME = 'series_log' THEN
-        v_id := COALESCE(NEW.series_id, OLD.series_id);
-
-        UPDATE registry.series_metadata
-        SET latest_log_id = (
-            SELECT MAX(log_id)
-            FROM watchlogs.series_log
-            WHERE series_id = v_id
-        )
-        WHERE series_id = v_id;
-
-    END IF;
-
-    RETURN NULL;
-END;
-$$ LANGUAGE plpgsql;
-
-CREATE TRIGGER trg_sync_movie_latest_log
-AFTER INSERT OR UPDATE OR DELETE ON watchlogs.movie_log
-FOR EACH ROW EXECUTE FUNCTION watchlogs.fn_sync_latest_log();
-
-CREATE TRIGGER trg_sync_series_latest_log
-AFTER INSERT OR UPDATE OR DELETE ON watchlogs.series_log
-FOR EACH ROW EXECUTE FUNCTION watchlogs.fn_sync_latest_log();
-
--- ╔══════════════════════════════════════════════════════════════╗
--- ║  Latest log links                                            ║
--- ║  Adds a latest_log_id column to series_metadata and          ║
--- ║  movie_metadata                                              ║
--- ╠══════════════════════════════════════════════════════════════╣
--- ║  STORES        the log_id of the newest log for that series  ║
--- ║                or movie                                      ║
--- ║  RULES         If that log is deleted, the link is cleared.  ║
--- ║                The series or movie stays.                    ║
--- ║  NOTE          Added with ALTER because the log tables are   ║
--- ║                created after the catalogue tables.           ║
--- ╚══════════════════════════════════════════════════════════════╝
--- Movie Metadata
-ALTER TABLE registry.movie_metadata
-ADD COLUMN latest_log_id INTEGER REFERENCES watchlogs.movie_log(log_id) ON DELETE SET NULL;
-
--- Series Metadata
-ALTER TABLE registry.series_metadata
-ADD COLUMN latest_log_id INTEGER REFERENCES watchlogs.series_log(log_id) ON DELETE SET NULL;
-
--- ╔══════════════════════════════════════════════════════════════╗
--- ║  Latest log backfill                                         ║
--- ║  One-time recalculation of latest_log_id for all movies and  ║
--- ║  series                                                      ║
--- ╠══════════════════════════════════════════════════════════════╣
--- ║  RUNS          once, each time this file is run              ║
--- ║  WHAT IT DOES  Sets latest_log_id to each movie's and        ║
--- ║                series' highest log_id.                       ║
--- ║  NOTE          The trigger above keeps the value correct     ║
--- ║                afterwards. This is safe to run again if the  ║
--- ║                values ever look wrong.                       ║
--- ╚══════════════════════════════════════════════════════════════╝
-UPDATE registry.movie_metadata AS mm
-SET latest_log_id = sub.max_log_id
-FROM (
-    -- Get the highest log_id per movie_id from the log table
-    SELECT movie_id, MAX(log_id) AS max_log_id
-    FROM watchlogs.movie_log
-    GROUP BY movie_id
-) AS sub
-WHERE mm.movie_id = sub.movie_id;
-
-UPDATE registry.series_metadata AS sm
-SET latest_log_id = sub.max_log_id
-FROM (
-    -- Get the highest log_id per series_id from the log table
-    SELECT series_id, MAX(log_id) AS max_log_id
-    FROM watchlogs.series_log
-    GROUP BY series_id
-) AS sub
-WHERE sm.series_id = sub.series_id;
-
-
--- ╔══════════════════════════════════════════════════════════════╗
 -- ║  watchlogs.fn_process_log_entry                              ║
 -- ║  Checks and tidies every watch log before it is saved        ║
 -- ╠══════════════════════════════════════════════════════════════╣
@@ -283,9 +174,6 @@ WHERE sm.series_id = sub.series_id;
 -- ║                rewatches even on their first logged watch,   ║
 -- ║                so the rating views show them as (Not Logged).║ 
 -- ║				The same goes for a movie with watched_pre_log║
--- ║  SYNC          The cinepipe.syncing checks are from the      ║
--- ║                old sync. sync_supabase.py now turns          ║
--- ║                triggers off, so nothing sets it.             ║
 -- ╚══════════════════════════════════════════════════════════════╝
 CREATE OR REPLACE FUNCTION watchlogs.fn_process_log_entry()
 RETURNS trigger AS $$
@@ -294,8 +182,6 @@ DECLARE
     v_max_seasons INT;
     v_pre_log INT;
     v_movie_pre_log BOOLEAN := FALSE;
-    -- From the old sync, never on now (see the SYNC note above)
-    v_syncing BOOLEAN := COALESCE(current_setting('cinepipe.syncing', true), '') = 'on';
 BEGIN
     -- Block future dates
     IF NEW.start_date > v_today THEN
@@ -316,7 +202,7 @@ BEGIN
     END IF;
 
    -- Automatic Rewatch Detection
-		IF NOT v_syncing AND ((TG_OP = 'INSERT') OR (OLD.watch_status IS DISTINCT FROM NEW.watch_status)) THEN
+		IF (TG_OP = 'INSERT') OR (OLD.watch_status IS DISTINCT FROM NEW.watch_status) THEN
 		
 		    IF (NEW.watch_status IN ('Finished', 'Ongoing')) THEN
 		
@@ -428,8 +314,7 @@ BEGIN
 	END IF; 
 
     -- Update Timestamp
-    -- (the v_syncing part is from the old sync)
-    IF TG_OP = 'UPDATE' AND NOT v_syncing THEN
+    IF TG_OP = 'UPDATE' THEN
         NEW.last_updated := CURRENT_TIMESTAMP;
     END IF;
 
@@ -474,8 +359,6 @@ FOR EACH ROW EXECUTE FUNCTION watchlogs.fn_process_log_entry();
 -- ║                with the same title and year as another one   ║
 -- ║                gets the next number too. Duplicates are      ║
 -- ║                stopped by the unique rule on tmdb_id.        ║
--- ║  SYNC          The cinepipe.syncing check is from the        ║
--- ║                old sync. Nothing sets it now.                ║
 -- ║  TRIGGERS      trg_process_series_metadata,                  ║
 -- ║                trg_process_movie_metadata                    ║
 -- ║  NOTE          The added number is counted within each       ║
@@ -500,12 +383,6 @@ DECLARE
     -- Initials (J.C., S.H.I.E.L.D.)
     v_parts         TEXT[];
 BEGIN
-    -- From the old sync, never on now. It saved the row as sent:
-    -- no re-capitalising, no new code, no new last_updated
-    IF COALESCE(current_setting('cinepipe.syncing', true), '') = 'on' THEN
-        RETURN NEW;
-    END IF;
-
     NEW.title := INITCAP(TRIM(NEW.title));
     v_title_parts := STRING_TO_ARRAY(NEW.title, '''');
     IF ARRAY_LENGTH(v_title_parts, 1) > 1 THEN

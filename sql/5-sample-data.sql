@@ -8,8 +8,8 @@
 -- ║                undoes itself if any series or movie already  ║
 -- ║                exists, so it cannot touch real data.         ║
 -- ║  ADDS          A calendar for 2025, 5 series, 7 movies and   ║
--- ║                their watch logs. Everything is written       ║
--- ║                through the stored procedures, like real use. ║
+-- ║                their watch logs. Titles go in through        ║
+-- ║                add_metadata, watches straight into the logs. ║
 -- ║  SHOWS         Seasons watched before logging, rewatches, a  ║
 -- ║                dropped season, a dropped movie, an on-hold   ║
 -- ║                season, an ongoing season and movie, and      ║
@@ -101,91 +101,63 @@ CALL registry.add_metadata('Movie', 'Everything Everywhere All at Once', 2022, '
 
 -- ------------------------------------------------------------
 -- 4. SERIES LOGS
--- series_watch(code, season, season episodes, episodes watched,
---              watch type, rating, device, review, status,
---              is rewatch, start date, end date)
--- Logs are added in the order they happened. The rating views
--- compare each rewatch with the log before it.
+-- Added in the order they happened. The rating views compare
+-- each rewatch with the log before it. The trigger sets the
+-- rewatch flag, status and verdict.
+--   * BOB-11 season 1 was watched before logging, so its first
+--     LOGGED watch is already a rewatch.
+--   * The second BRE-08 season 1 is passed as FALSE and the
+--     trigger still marks it as a rewatch.
+--   * Dropped logs skip that check, so the dropped BOB-11
+--     rewatch is passed as TRUE.
+--   * ATT-13 season 2 is on hold, BRE-08 season 3 is ongoing.
 -- ------------------------------------------------------------
--- Finished seasons, first watches
-CALL watchlogs.series_watch('BRE-08', 1, 7, 7, 'Binge', 9.0, 'Laptop',
-     'Slow start, then it hooks you.', 'Finished', FALSE, '2025-01-05', '2025-01-09');
-
-CALL watchlogs.series_watch('BRE-08', 2, 13, 13, 'Binge', 8.8, 'Laptop',
-     'Gets darker and better.', 'Finished', FALSE, '2025-01-12', '2025-01-20');
-
-CALL watchlogs.series_watch('ATT-13', 1, 25, 25, 'Binge', 9.0, 'Both',
-     'The first season sets the tone perfectly.', 'Finished', FALSE, '2025-02-01', '2025-02-14');
-
-CALL watchlogs.series_watch('SQU-21', 1, 9, 9, 'Binge', 8.5, 'Phone',
-     'Tense from the first episode.', 'Finished', FALSE, '2025-02-20', '2025-02-22');
-
--- Bob's Burgers Season 1 was watched before logging, so this first LOGGED
--- watch is already a rewatch (the trigger sets the flag by itself)
-CALL watchlogs.series_watch('BOB-11', 1, 13, 13, 'Daily', 8.0, 'Both',
-     'Still funny.', 'Finished', TRUE, '2025-03-01', '2025-03-30');
-
-CALL watchlogs.series_watch('BOB-11', 2, 22, 22, 'Daily', 7.5, 'Both',
-     'A bit uneven, but the good episodes are great.', 'Finished', TRUE, '2025-04-01', '2025-05-15');
-
-CALL watchlogs.series_watch('SQU-21', 2, 7, 7, 'Binge', 7.0, 'Phone',
-     'Fine, but the first season was stronger.', 'Finished', FALSE, '2025-05-20', '2025-05-21');
-
--- On hold: 6 of 12 episodes watched, no end date, no rating
-CALL watchlogs.series_watch('ATT-13', 2, 12, 6, 'Casual', NULL, 'Laptop',
-     'TBA', 'On-Hold', FALSE, '2025-06-01', NULL);
-
--- A second finished watch of the same season: the trigger flags it as a
--- rewatch automatically, even though it is passed as FALSE
-CALL watchlogs.series_watch('BRE-08', 1, 7, 7, 'Binge', 9.5, 'Laptop',
-     'Even better the second time.', 'Finished', FALSE, '2025-07-10', '2025-07-13');
-
-CALL watchlogs.series_watch('BOB-11', 1, 13, 13, 'Daily', 9.5, 'Both',
-     'Better than I remembered.', 'Finished', FALSE, '2025-08-10', '2025-08-24');
-
--- A dropped rewatch: 6 of 23 episodes, no rating. Dropped logs skip the
--- automatic rewatch check, so the flag is passed as TRUE here.
-CALL watchlogs.series_watch('BOB-11', 3, 23, 6, 'Casual', NULL, 'Phone',
-     'Not in the mood for this season.', 'Dropped', TRUE, '2025-09-01', '2025-09-05');
-
--- Still watching: 5 of 13 episodes. Shows up in the watchlist view.
-CALL watchlogs.series_watch('BRE-08', 3, 13, 5, 'Casual', NULL, 'Laptop',
-     'TBA', 'Ongoing', FALSE, '2025-10-01', NULL);
+INSERT INTO watchlogs.series_log (
+    series_id, season_no, total_episodes, episodes_watched, watch_type,
+    rating, device, review, watch_status, is_rewatch, start_date, end_date)
+SELECT sm.series_id, v.season, v.total, v.watched, v.kind,
+       v.rating, v.device, v.review, v.status, v.rewatch, v.started::DATE, v.ended::DATE
+FROM (VALUES
+    (1,  'BRE-08', 1,  7,  7,  'Binge',  9.0,  'Laptop', 'Slow start, then it hooks you.', 'Finished', FALSE, '2025-01-05', '2025-01-09'),
+    (2,  'BRE-08', 2,  13, 13, 'Binge',  8.8,  'Laptop', 'Gets darker and better.', 'Finished', FALSE, '2025-01-12', '2025-01-20'),
+    (3,  'ATT-13', 1,  25, 25, 'Binge',  9.0,  'Both',   'The first season sets the tone perfectly.', 'Finished', FALSE, '2025-02-01', '2025-02-14'),
+    (4,  'SQU-21', 1,  9,  9,  'Binge',  8.5,  'Phone',  'Tense from the first episode.', 'Finished', FALSE, '2025-02-20', '2025-02-22'),
+    (5,  'BOB-11', 1,  13, 13, 'Daily',  8.0,  'Both',   'Still funny.', 'Finished', TRUE, '2025-03-01', '2025-03-30'),
+    (6,  'BOB-11', 2,  22, 22, 'Daily',  7.5,  'Both',   'A bit uneven, but the good episodes are great.', 'Finished', TRUE, '2025-04-01', '2025-05-15'),
+    (7,  'SQU-21', 2,  7,  7,  'Binge',  7.0,  'Phone',  'Fine, but the first season was stronger.', 'Finished', FALSE, '2025-05-20', '2025-05-21'),
+    (8,  'ATT-13', 2,  12, 6,  'Casual', NULL, 'Laptop', 'TBA', 'On-Hold', FALSE, '2025-06-01', NULL),
+    (9,  'BRE-08', 1,  7,  7,  'Binge',  9.5,  'Laptop', 'Even better the second time.', 'Finished', FALSE, '2025-07-10', '2025-07-13'),
+    (10, 'BOB-11', 1,  13, 13, 'Daily',  9.5,  'Both',   'Better than I remembered.', 'Finished', FALSE, '2025-08-10', '2025-08-24'),
+    (11, 'BOB-11', 3,  23, 6,  'Casual', NULL, 'Phone',  'Not in the mood for this season.', 'Dropped', TRUE, '2025-09-01', '2025-09-05'),
+    (12, 'BRE-08', 3,  13, 5,  'Casual', NULL, 'Laptop', 'TBA', 'Ongoing', FALSE, '2025-10-01', NULL)
+) AS v(n, code, season, total, watched, kind, rating, device, review, status, rewatch, started, ended)
+JOIN registry.series_metadata AS sm ON sm.series_code = v.code
+ORDER BY v.n;
 
 
 -- ------------------------------------------------------------
 -- 5. MOVIE LOGS
--- movie_watch(code, rating, review, status, is rewatch,
---             device, start date, end date)
 -- Watch pace is worked out from the dates: same day is Normal,
--- 1 to 2 days is Split View, longer is Slow.
+-- 1 to 2 days is Split View, longer is Slow. A dropped movie is
+-- Stalled with no rating. JUR-93 and PAR-19 were seen before
+-- logging. DUN-21 is still being watched.
 -- ------------------------------------------------------------
-CALL watchlogs.movie_watch('INC-10', 9.0, 'Mind-bending and still holds up.',
-     'Finished', FALSE, 'Laptop', '2025-01-10', '2025-01-10');
-
-CALL watchlogs.movie_watch('ING-09', 8.5, 'Great opening scene.',
-     'Finished', FALSE, 'Both', '2025-01-25', '2025-01-26');
-
-CALL watchlogs.movie_watch('JUR-93', 8.0, 'A classic.',
-     'Finished', TRUE, 'Laptop', '2025-02-02', '2025-02-07');
-
-CALL watchlogs.movie_watch('PAR-19', 9.5, 'Every scene matters.',
-     'Finished', TRUE, 'Phone', '2025-03-08', '2025-03-08');
-
--- Dropped: no rating, pace becomes Stalled
-CALL watchlogs.movie_watch('MOR-22', NULL, 'Switched it off early.',
-     'Dropped', FALSE, 'Laptop', '2025-04-12', '2025-04-12');
-
--- Rewatches: the trigger flags them because a finished log already exists
-CALL watchlogs.movie_watch('INC-10', 9.5, 'Noticed more the second time.',
-     'Finished', FALSE, 'Laptop', '2025-06-14', '2025-06-14');
-
-CALL watchlogs.movie_watch('ING-09', 9.0, 'Rated it higher on the rewatch.',
-     'Finished', FALSE, 'Laptop', '2025-09-20', '2025-09-20');
-
--- Still watching: no end date, no rating. Shows up in the movie watchlist.
-CALL watchlogs.movie_watch('DUN-21', NULL, 'TBA',
-     'Ongoing', FALSE, 'Laptop', '2025-12-20', NULL);
+INSERT INTO watchlogs.movie_log (
+    movie_id, rating, review, watch_status, is_rewatch, device, start_date, end_date)
+SELECT mm.movie_id, v.rating, v.review, v.status, v.rewatch, v.device,
+       v.started::DATE, v.ended::DATE
+FROM (VALUES
+    (1, 'INC-10', 9.0,  'Mind-bending and still holds up.', 'Finished', FALSE, 'Laptop', '2025-01-10', '2025-01-10'),
+    (2, 'ING-09', 8.5,  'Great opening scene.', 'Finished', FALSE, 'Both', '2025-01-25', '2025-01-26'),
+    (3, 'JUR-93', 8.0,  'A classic.', 'Finished', TRUE, 'Laptop', '2025-02-02', '2025-02-07'),
+    (4, 'PAR-19', 9.5,  'Every scene matters.', 'Finished', TRUE, 'Phone', '2025-03-08', '2025-03-08'),
+    (5, 'MOR-22', NULL, 'Switched it off early.', 'Dropped', FALSE, 'Laptop', '2025-04-12', '2025-04-12'),
+    (6, 'INC-10', 9.5,  'Noticed more the second time.', 'Finished', FALSE, 'Laptop', '2025-06-14', '2025-06-14'),
+    (7, 'ING-09', 9.0,  'Rated it higher on the rewatch.', 'Finished', FALSE, 'Laptop', '2025-09-20', '2025-09-20'),
+    (8, 'DUN-21', NULL, 'TBA', 'Ongoing', FALSE, 'Laptop', '2025-12-20', NULL)
+) AS v(n, code, rating, review, status, rewatch, device, started, ended)
+JOIN registry.movie_metadata AS mm ON mm.movie_code = v.code
+ORDER BY v.n;
 
 COMMIT;
 

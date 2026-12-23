@@ -41,107 +41,7 @@ CALL registry.add_metadata(
 );
 
 
--- LOG A WATCH
--- ============================================================
-
--- NOTE: Supabase is the source of truth. Run anything that adds, logs or
--- deletes there, never on the local backup: the next sync would undo it or
--- stop. Watches are normally logged in the app.
-
--- Log a Movie (Ongoing)
-CALL watchlogs.movie_watch(
-    p_movie_code  => '[XXX-YY]',
-    p_watch_status => 'Ongoing',
-    p_device      => 'Laptop',      -- 'Laptop', 'Phone', 'Both'
-    p_start_date  => '[YYYY-MM-DD]'
-);
-
--- Log a Movie (Finished)
-CALL watchlogs.movie_watch(
-    p_movie_code  => '[XXX-YY]',
-    p_rating      => [0.0-10.0],
-    p_review      => '[Review text]',
-    p_watch_status => 'Finished',
-    p_device      => 'Laptop',
-    p_start_date  => '[YYYY-MM-DD]',
-    p_end_date    => '[YYYY-MM-DD]'
-);
-
--- Log a Movie (Dropped)
-CALL watchlogs.movie_watch(
-    p_movie_code  => '[XXX-YY]',
-    p_watch_status => 'Dropped',
-    p_device      => 'Laptop',
-    p_start_date  => '[YYYY-MM-DD]'
-);
-
--- Log a Movie (Rewatch)
-CALL watchlogs.movie_watch(
-    p_movie_code  => '[XXX-YY]',
-    p_rating      => [0.0-10.0],
-    p_review      => '[Review text]',
-    p_watch_status => 'Finished',
-    p_is_rewatch  => TRUE,
-    p_device      => 'Laptop',
-    p_start_date  => '[YYYY-MM-DD]',
-    p_end_date    => '[YYYY-MM-DD]'
-);
-
--- --------------------------------------
-
--- Log a Series Season (Ongoing)
-CALL watchlogs.series_watch(
-    p_series_code      => '[XXX-YY]',
-    p_season_no        => [N],
-    p_total_episodes   => [N],
-    p_episodes_watched => [N],
-    p_watch_type       => 'Casual',  -- 'Background', 'Binge', 'Casual', 'Batch', 'Daily', 'Live'
-    p_rating           => NULL,
-    p_device           => 'Laptop',
-    p_watch_status     => 'Ongoing',
-    p_start_date       => '[YYYY-MM-DD]'
-);
-
--- Log a Series Season (Finished)
-CALL watchlogs.series_watch(
-    p_series_code      => '[XXX-YY]',
-    p_season_no        => [N],
-    p_total_episodes   => [N],
-    p_episodes_watched => [N],
-    p_watch_type       => 'Casual',
-    p_rating           => [0.0-10.0],
-    p_review           => '[Review text]',
-    p_device           => 'Laptop',
-    p_watch_status     => 'Finished',
-    p_start_date       => '[YYYY-MM-DD]',
-    p_end_date         => '[YYYY-MM-DD]'
-);
-
--- Log a Series Season (Dropped)
-CALL watchlogs.series_watch(
-    p_series_code      => '[XXX-YY]',
-    p_season_no        => [N],
-    p_total_episodes   => [N],
-    p_episodes_watched => [N],
-    p_watch_type       => 'Casual',
-    p_rating           => NULL,
-    p_device           => 'Laptop',
-    p_watch_status     => 'Dropped',
-    p_start_date       => '[YYYY-MM-DD]'
-);
-
--- Log a Series Season (On-Hold)
-CALL watchlogs.series_watch(
-    p_series_code      => '[XXX-YY]',
-    p_season_no        => [N],
-    p_total_episodes   => [N],
-    p_episodes_watched => [N],
-    p_watch_type       => 'Casual',
-    p_rating           => NULL,
-    p_device           => 'Laptop',
-    p_watch_status     => 'On-Hold',
-    p_start_date       => '[YYYY-MM-DD]'
-);
+-- Watches are logged, edited and deleted in the app.
 
 
 -- DELETE RECORDS
@@ -153,11 +53,8 @@ CALL registry.remove_metadata('Movie', '[XXX-YY]');
 -- Remove a Series from Metadata
 CALL registry.remove_metadata('Series', '[XXX-YY]');
 
--- Remove a Log Entry
-CALL watchlogs.remove_log('Movie', [log_id]);
-CALL watchlogs.remove_log('Series', [log_id]);
 
-
+-- ============================================================
 -- VIEWS (Read-Only Queries)
 -- ============================================================
 
@@ -166,8 +63,6 @@ SELECT * FROM watchlogs.v_series_watchlist;    -- seasons in progress, with % co
 SELECT * FROM watchlogs.v_movie_watchlist;     -- movies marked Ongoing
 
 -- Watch status and progress
-SELECT * FROM registry.v_movie_status;
-SELECT * FROM registry.v_movie_status WHERE watch_status = 'Pending';       -- movies with no logs yet
 SELECT * FROM registry.v_series_status;
 SELECT * FROM registry.v_series_status WHERE watch_status = 'Not Started';  -- also: Watching, Rewatching, Caught Up, Finished, Dropped, Pending
 
@@ -187,19 +82,10 @@ SELECT * FROM watchlogs.v_genre_ratings WHERE media_type = 'Movie';
 SELECT * FROM watchlogs.v_genre_ratings WHERE media_type = 'Series';
 
 -- Stats and patterns
-SELECT * FROM watchlogs.v_most_rewatched_movies;        -- ranked by rewatch count
 SELECT * FROM watchlogs.v_legacy_lifetime_wrapped;      -- lifetime totals, movies vs series
 SELECT * FROM watchlogs.v_binge_patterns;               -- which days you start binges
-SELECT * FROM watchlogs.v_monthly_movies ORDER BY year DESC, month_num DESC;    -- latest month first
-SELECT * FROM watchlogs.v_monthly_series ORDER BY year DESC, month_num DESC;
 
--- Admin toolbox (recovery & maintenance syntax)
-SELECT * FROM registry.v_admin_toolbox;
-SELECT * FROM registry.v_admin_toolbox WHERE category = 'Recovery';
-SELECT * FROM registry.v_admin_toolbox WHERE category = 'Maintenance';
-SELECT * FROM registry.v_admin_toolbox WHERE category = 'Audit';
-
-
+-- ============================================================
 -- MAINTENANCE
 -- ============================================================
 

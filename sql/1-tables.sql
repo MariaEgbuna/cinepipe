@@ -5,8 +5,8 @@
 -- ║  REGISTRY      series and movie details (the catalogue)      ║
 -- ║  WATCHLOGS     the watch history for series and movies       ║
 -- ║  ARCHIVE       recycle bin for deleted records               ║
--- ║  NOTE          dates_table and sync_state live in the        ║
--- ║                default public schema.                        ║
+-- ║  NOTE          dates_table lives in the default public       ║
+-- ║                schema.                                       ║
 -- ╚══════════════════════════════════════════════════════════════╝
 CREATE SCHEMA registry;
 CREATE SCHEMA archive;
@@ -52,8 +52,7 @@ CREATE TABLE public.dates_table (
 -- ║                before I started logging.                     ║
 -- ║  TRIGGERS      fn_process_metadata makes the series_code and ║
 -- ║                tidies title, genres and platform. Log status ║
--- ║                and latest_log_id are kept up to date         ║
--- ║                automatically.                                ║
+-- ║                is kept up to date automatically.             ║
 -- ║  NOTE          poster_path is the end of the TMDB image      ║
 -- ║                address, like /abc123.jpg. The picture itself ║
 -- ║                is never stored.                              ║
@@ -97,9 +96,8 @@ CREATE TABLE registry.series_metadata (
 -- ║  TRIGGERS      fn_process_metadata makes the movie_code and  ║
 -- ║                tidies title, genres, director and country.   ║
 -- ║                fn_process_log_entry reads watched_pre_log    ║
--- ║                to decide the rewatch flag. Log status and    ║
--- ║                latest_log_id are kept up to date             ║
--- ║                automatically.                                ║
+-- ║                to decide the rewatch flag. Log status is    ║
+-- ║                kept up to date automatically.                ║
 -- ║  NOTE          poster_path is the end of the TMDB image      ║
 -- ║                address, like /abc123.jpg. The picture itself ║
 -- ║                is never stored.                              ║
@@ -212,8 +210,8 @@ CREATE TABLE watchlogs.movie_log (
 -- ║                whom it was deleted, and a full copy of the   ║
 -- ║                original row as JSON                          ║
 -- ║  ONE ROW PER   deleted movie or series                       ║
--- ║  NOTE          The Recovery tools in v_admin_toolbox read    ║
--- ║                from here.                                    ║
+-- ║  NOTE          The restore queries are in                    ║
+-- ║                docs/system-audit.md.                         ║
 -- ╚══════════════════════════════════════════════════════════════╝
 CREATE TABLE archive.metadata_audit (
     audit_id      BIGSERIAL PRIMARY KEY,
@@ -232,8 +230,8 @@ CREATE TABLE archive.metadata_audit (
 -- ║                when and by whom it was deleted, and a full   ║
 -- ║                copy of the row as JSON                       ║
 -- ║  ONE ROW PER   deleted log                                   ║
--- ║  NOTE          The Recovery tools in v_admin_toolbox read    ║
--- ║                from here.                                    ║
+-- ║  NOTE          The restore queries are in                    ║
+-- ║                docs/system-audit.md.                         ║
 -- ╚══════════════════════════════════════════════════════════════╝
 CREATE TABLE archive.log_audit (
     audit_id      BIGSERIAL PRIMARY KEY,
@@ -312,18 +310,3 @@ SELECT setval(pg_get_serial_sequence('registry.series_metadata', 'series_id'), (
 -- For Log Tables
 SELECT setval(pg_get_serial_sequence('watchlogs.series_log', 'log_id'), (SELECT MAX(log_id) FROM watchlogs.series_log));
 SELECT setval(pg_get_serial_sequence('watchlogs.movie_log', 'log_id'), (SELECT MAX(log_id) FROM watchlogs.movie_log));
-
-
--- ╔══════════════════════════════════════════════════════════════╗
--- ║  public.sync_state                                           ║
--- ║  Not used any more                                           ║
--- ╠══════════════════════════════════════════════════════════════╣
--- ║  STORES        table name and the time it was last synced    ║
--- ║  USED BY       nothing. It was for the old two-way sync;     ║
--- ║                the new one compares rows instead.            ║
--- ║  NOTE          Kept so existing databases stay the same.     ║
--- ╚══════════════════════════════════════════════════════════════╝
-CREATE TABLE IF NOT EXISTS public.sync_state (
-    table_name  TEXT PRIMARY KEY,
-    last_synced TIMESTAMPTZ NOT NULL DEFAULT '1970-01-01'
-);
