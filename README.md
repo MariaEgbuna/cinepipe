@@ -34,7 +34,7 @@ The database lives in two places. **Supabase is the source of truth:** titles ar
 
 ## How It's Wired
 
-![CinePipe ER Diagram](images/cinepipe-erd.png)
+![CinePipe ER Diagram](images/cinepipe.png)
 
 | Table | What it stores |
 |---|---|
