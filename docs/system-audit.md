@@ -1,6 +1,6 @@
 # System Audit and Operational Logging
 
-This document covers how the database protects itself: the recycle bin that captures deleted rows, how to restore them, how timestamps and statuses are kept up to date automatically, and how to check that every trigger is in place. For everything else, see the [full documentation](database-documentation.md).
+This document covers how the database protects itself: the recycle bin that captures deleted rows, how to restore them, and how to check that every trigger is in place. For everything else, see the [full documentation](database-documentation.md).
 
 ---
 
@@ -133,61 +133,3 @@ A healthy database returns 20 rows. That is 11 triggers, and a trigger that fire
 | `watchlogs.movie_log` | `trg_audit_movie_log` | delete |
 
 If a trigger is missing, it was either not installed or was accidentally dropped. Run its `CREATE TRIGGER` statement again from `3-triggers.sql`. Don't run the whole file a second time, because the triggers that already exist would cause errors.
-
----
-
-## 4. Automatic Timestamps
-
-The `last_updated` column is refreshed automatically whenever a metadata or log row is updated. `fn_process_metadata` does this for the catalogue tables and `fn_process_log_entry` does it for the logs. Both use the database server clock, so the time is reliable whichever tool or script made the change.
-
-This is intentionally handled at the database level rather than in the scripts. It also makes it easy to find everything that changed since a given moment.
-
-To verify timestamps are being recorded correctly:
-
-```sql
-SELECT title, series_code, last_updated
-FROM registry.series_metadata
-ORDER BY last_updated DESC
-LIMIT 5;
-```
-
----
-
-## 5. Status Automation: `fn_process_log_entry`
-
-This trigger fires before every insert or update on `series_log` and `movie_log`. It checks the entry, then decides the status for me. It also flags rewatches, works out `days_to_finish` and turns the rating into a score verdict.
-
-### Series
-
-The rules are checked in this order:
-
-| Status | Condition | Automated result |
-|--------|-----------|-----------------|
-| `Dropped` | Chosen when saving | Rating cleared; `end_date` set to today if empty |
-| `On-Hold` | Chosen when saving | Rating and `end_date` cleared |
-| `Finished` | `episodes_watched` equals `total_episodes` | Status set to `Finished`; `end_date` set to today if empty |
-| `Ongoing` | Anything else | Rating and `end_date` cleared |
-
-`Dropped` and `On-Hold` are set on purpose and skip the progress check. Anything else is judged only by the episode count, so a season only becomes `Finished` when every episode has been watched, and a rating is only kept on a `Finished` season.
-
-### Movies
-
-| Status | Condition | Automated result |
-|--------|-----------|-----------------|
-| `Dropped` | Chosen when saving | Rating cleared; `end_date` set to today if empty; pace `Stalled` |
-| `Finished` | An end date is given, or the status is `Finished` | `end_date` set to today if empty |
-| `Ongoing` | Anything else | Rating cleared |
-
-For a finished movie, `watch_pace` is `Normal` if it ended the day it started, `Split View` if it took 1 to 2 days, and `Slow` if it took longer.
-
-### Rows copied in by the sync
-
-The sync turns triggers off while it copies Supabase to the local database, so none of these rules run on copied rows. Each row arrives exactly as Supabase has it. See [the sync script](database-documentation.md#sync_supabasepy).
-
-### Checks that reject a save
-
-- The start date cannot be in the future (Lagos time).
-- The end date cannot be before the start date.
-- A series season number cannot be above the series' `total_seasons`.
-
-The full list of automatic rules, including the rewatch flag and the score verdict thresholds, is in the [full documentation](database-documentation.md#5-automatic-behaviour-triggers).

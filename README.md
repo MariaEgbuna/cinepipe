@@ -86,7 +86,6 @@ To set it up, run files 1 to 4 in order, because each one depends on the one bef
 | [Database Documentation](docs/database-documentation.md) | The full reference: tables, triggers, procedures, views and known quirks |
 | [Setup Guide](docs/getting-started.md) | Prerequisites, SQL execution order, and verification steps |
 | [System Audit](docs/system-audit.md) | The recycle bin, data recovery, and trigger health checks |
-| [View Architecture & Indexing](docs/view-indexing.md) | The views and the genre index |
 
 * * *
 

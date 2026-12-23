@@ -18,7 +18,7 @@ This document describes what is in this repo: the SQL files in `sql/` and the sy
 10. [Beyond this repo](#10-beyond-this-repo)
 11. [Known quirks](#11-known-quirks)
 
-Other documents: the [setup guide](getting-started.md), the [system audit](system-audit.md) (recycle bin and recovery) and [view architecture and indexing](view-indexing.md).
+Other documents: the [setup guide](getting-started.md) and the [system audit](system-audit.md) (recycle bin and recovery).
 
 ---
 
@@ -184,7 +184,9 @@ How to restore from it is in the [system audit](system-audit.md).
 
 ### Indexes
 
-Indexes speed up lookups and are listed in `1-tables.sql`. They cover the calendar (year and month, day of week), the catalogue (country, genres, years) and the logs (title id, watch status, start date, end date). The genre lists use GIN indexes, which are explained in [view architecture and indexing](view-indexing.md). Primary keys and unique columns get an index automatically.
+Indexes speed up lookups and are listed in `1-tables.sql`. They cover the calendar (year and month, day of week), the catalogue (country, genres, years) and the logs (title id, watch status, start date, end date). Primary keys and unique columns get an index automatically.
+
+The genre lists use GIN indexes (`idx_series_genres` and `idx_movie_genres`), because an ordinary index cannot look inside a list. A GIN index works like the index at the back of a book: it points from each genre to the titles that have it.
 
 ---
 
@@ -325,9 +327,7 @@ Rows are sorted by title, then season (or year for movies), then rewatch number.
 
 | View | One row per | Shows |
 |---|---|---|
-| `v_binge_patterns` | Day of the week | For seasons logged as Binge: count, average length in days, average episode length, average season size, hours per session and share of all binges. Days with no binges are not listed |
-
-Each column is explained in [view architecture and indexing](view-indexing.md).
+| `v_binge_patterns` | Day of the week | For seasons logged as Binge: count, average length in days (a season with no end date counts as 1), average episode length, average season size, hours per session (episode length times season size) and share of all binges. Days with no binges are not listed |
 
 ### Totals
 
