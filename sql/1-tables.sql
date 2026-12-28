@@ -56,6 +56,8 @@ CREATE TABLE public.dates_table (
 -- ║  NOTE          poster_path is the end of the TMDB image      ║
 -- ║                address, like /abc123.jpg. The picture itself ║
 -- ║                is never stored.                              ║
+-- ║                backdrop_path is the same for the wide      ║
+-- ║                picture.                                      ║
 -- ╚══════════════════════════════════════════════════════════════╝
 CREATE TABLE registry.series_metadata (
     series_id SERIAL PRIMARY KEY, 
@@ -75,6 +77,7 @@ CREATE TABLE registry.series_metadata (
     log_status  VARCHAR(20) NOT NULL DEFAULT 'Backlog' CHECK (log_status IN ('Backlog', 'Logged')),
     tmdb_id INTEGER UNIQUE NOT NULL,
     poster_path TEXT CONSTRAINT series_poster_path_check CHECK (poster_path IS NULL OR poster_path ~ '^/[A-Za-z0-9_.-]+$'),    
+    backdrop_path TEXT CONSTRAINT series_backdrop_path_check CHECK (backdrop_path IS NULL OR backdrop_path ~ '^/[A-Za-z0-9_.-]+$'),
     last_updated TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -101,6 +104,8 @@ CREATE TABLE registry.series_metadata (
 -- ║  NOTE          poster_path is the end of the TMDB image      ║
 -- ║                address, like /abc123.jpg. The picture itself ║
 -- ║                is never stored.                              ║
+-- ║                backdrop_path is the same for the wide      ║
+-- ║                picture.                                      ║
 -- ╚══════════════════════════════════════════════════════════════╝
 CREATE TABLE registry.movie_metadata ( 
     movie_id SERIAL PRIMARY KEY,
@@ -116,6 +121,7 @@ CREATE TABLE registry.movie_metadata (
     log_status VARCHAR(20) NOT NULL DEFAULT 'Backlog' CHECK (log_status IN ('Backlog', 'Logged')),
     watched_pre_log BOOLEAN NOT NULL DEFAULT FALSE,
     poster_path TEXT CONSTRAINT movie_poster_path_check CHECK (poster_path IS NULL OR poster_path ~ '^/[A-Za-z0-9_.-]+$'),
+    backdrop_path TEXT CONSTRAINT movie_backdrop_path_check CHECK (backdrop_path IS NULL OR backdrop_path ~ '^/[A-Za-z0-9_.-]+$'),
     last_updated TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 

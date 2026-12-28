@@ -119,6 +119,7 @@ One row per series.
 | `tmdb_id` | The TMDB number. Must be unique. This is how duplicates are caught |
 | `synopsis` | TMDB's short description |
 | `poster_path` | The end of the TMDB image address, like `/abc123.jpg`. The picture itself is never stored |
+| `backdrop_path` | The same for the wide picture, shown on Currently watching |
 | `last_updated` | Refreshed on every change |
 
 Example row (Bob's Burgers from the sample data):
@@ -134,7 +135,7 @@ Example row (Bob's Burgers from the sample data):
 
 ### registry.movie_metadata
 
-One row per movie. It has the same ideas as the series table, with these columns: `movie_id`, `movie_code` (unique), `title`, `year_released`, `country`, `director`, `runtime_mins`, `genres`, `synopsis`, `poster_path`, `tmdb_id` (unique), `log_status`, `watched_pre_log` and `last_updated`. There is no seasons or platform information. `watched_pre_log` is true for a movie I watched before logging started. It does the job `seasons_pre_log` does for a series.
+One row per movie. It has the same ideas as the series table, with these columns: `movie_id`, `movie_code` (unique), `title`, `year_released`, `country`, `director`, `runtime_mins`, `genres`, `synopsis`, `poster_path`, `backdrop_path`, `tmdb_id` (unique), `log_status`, `watched_pre_log` and `last_updated`. There is no seasons or platform information. `watched_pre_log` is true for a movie I watched before logging started. It does the job `seasons_pre_log` does for a series.
 
 ### watchlogs.series_log
 
@@ -269,6 +270,7 @@ The app has its own functions in the `app` schema, kept in the [app repo](https:
 |---|---|---|
 | `registry.add_metadata` | Adds a series or movie to the catalogue | Parameters: type (Movie or Series), title, year, country, platform or director, runtime, genres, TMDB id, and for a series also status, year completed, seasons, episodes and seasons watched before logging. If the `tmdb_id` already exists it prints a notice and does nothing. Country defaults to US |
 | `registry.set_poster` | Saves or clears the poster of a movie or series | Parameters: type, `tmdb_id` and the poster path, like `/abc123.jpg`. A blank path clears the poster. Only the end of the TMDB image address is stored, never the picture. If the poster is already the same it prints a notice and changes nothing |
+| `registry.set_backdrop` | Saves or clears the wide picture of a movie or series | Works like `set_poster`, with the backdrop path |
 | `registry.set_synopsis` | Saves or clears the synopsis of a movie or series | Parameters: type, `tmdb_id` and the text. A blank text clears it, and spaces at the start and end are removed. If the synopsis is already the same it prints a notice and changes nothing |
 | `registry.remove_metadata` | Deletes a series or movie | Parameters: type and code. Refuses if it has an Ongoing log. Any remaining logs still block the delete, so remove them first |
 | `public.extend_calendar` | Adds calendar days up to 31 December of a year | Does nothing if the calendar already reaches that year |
@@ -340,7 +342,7 @@ Rows are sorted by title, then season (or year for movies), then rewatch number.
 
 ## 8. The sync script
 
-Titles are added and refreshed in the app. The one script left in `py/` keeps the local backup up to date.
+Titles are added and refreshed in the app. `sync_supabase.py` keeps the local backup up to date.
 
 ### sync_supabase.py
 
@@ -365,19 +367,24 @@ Afterwards it moves the local id counters up to the highest id.
 
 The sync copies data, not structure. When a table, trigger or view changes, run the SQL on both databases.
 
+### fill_backdrops.py
+
+A one-time script that fills in `backdrop_path` on Supabase for titles added before it existed. Run `sql/add-backdrop.sql` first, and add `TMDB_API_KEY` to `~/.psql_secrets.env`. It only fills blanks, so it is safe to run again. `--preview` saves nothing.
+
 ---
 
 ## 9. Files and rebuild order
 
-The SQL is split into six files. The first four must be run in this order. File 5 and the cheat sheet are optional.
+The SQL is split into these files. The first four must be run in this order. File 5 and the cheat sheet are optional.
 
 | File | Contains |
 |---|---|
 | `sql/1-tables.sql` | Schemas, tables and indexes |
-| `sql/2-procedures.sql` | The five procedures |
+| `sql/2-procedures.sql` | The six procedures |
 | `sql/3-triggers.sql` | All trigger functions and triggers |
 | `sql/4-views.sql` | All nine views. `v_season_rating_changes` comes before `v_series_rating_changes` |
 | `sql/5-sample-data.sql` | Optional. A small sample library for an empty database. It stops by itself if any series or movie already exists |
+| `sql/add-backdrop.sql` | Only for a database made before the wide picture. Adds the column and `set_backdrop` |
 | `sql/cheat-sheet.sql` | Optional. Ready-to-copy statements for adding and removing titles, reading the views and maintenance. Fill in the `[brackets]` first, and run one statement at a time, never the whole file |
 
 ---

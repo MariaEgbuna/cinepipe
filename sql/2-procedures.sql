@@ -164,6 +164,60 @@ END;
 $procedure$;
 
 -- ╔══════════════════════════════════════════════════════════════╗
+-- ║  registry.set_backdrop                                       ║
+-- ║  Saves or clears the wide picture of a movie or series       ║
+-- ╠══════════════════════════════════════════════════════════════╣
+-- ║  TAKES         type (Movie or Series), tmdb_id and the       ║
+-- ║                backdrop path, like /abc123.jpg. A blank path ║
+-- ║                clears it.                                    ║
+-- ║  HOW IT WORKS  Finds the movie or series by tmdb_id and      ║
+-- ║                saves the path only if it is different.       ║
+-- ║  STOPS WHEN    tmdb_id is missing, the type is not Movie or  ║
+-- ║                Series, the path does not start with a slash, ║
+-- ║                or no title has that tmdb_id                  ║
+-- ╚══════════════════════════════════════════════════════════════╝
+CREATE OR REPLACE PROCEDURE registry.set_backdrop(
+    p_type          TEXT,
+    p_tmdb_id       INTEGER,
+    p_backdrop_path TEXT
+)
+LANGUAGE plpgsql
+AS $procedure$
+DECLARE
+    v_type TEXT := UPPER(p_type);
+    v_path TEXT := NULLIF(TRIM(p_backdrop_path), '');
+BEGIN
+    IF p_tmdb_id IS NULL THEN
+        RAISE EXCEPTION 'Wide picture not saved: tmdb_id is required and cannot be NULL.';
+    END IF;
+
+    IF v_path IS NOT NULL AND v_path !~ '^/[A-Za-z0-9_.-]+$' THEN
+        RAISE EXCEPTION 'Wide picture not saved: "%" is not a valid path. It should look like /abc123.jpg.', v_path;
+    END IF;
+
+    IF v_type = 'MOVIE' THEN
+        PERFORM 1 FROM registry.movie_metadata WHERE tmdb_id = p_tmdb_id;
+    ELSIF v_type = 'SERIES' THEN
+        PERFORM 1 FROM registry.series_metadata WHERE tmdb_id = p_tmdb_id;
+    ELSE
+        RAISE EXCEPTION 'Invalid media type: %. Use "MOVIE" or "SERIES".', v_type;
+    END IF;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Wide picture not saved: no % with tmdb_id % in the library.', v_type, p_tmdb_id;
+    END IF;
+
+    IF v_type = 'MOVIE' THEN
+        UPDATE registry.movie_metadata SET backdrop_path = v_path
+        WHERE tmdb_id = p_tmdb_id AND backdrop_path IS DISTINCT FROM v_path;
+    ELSE
+        UPDATE registry.series_metadata SET backdrop_path = v_path
+        WHERE tmdb_id = p_tmdb_id AND backdrop_path IS DISTINCT FROM v_path;
+    END IF;
+END;
+$procedure$;
+
+-- ╔══════════════════════════════════════════════════════════════╗
 -- ║  registry.set_synopsis                                       ║
 -- ║  Saves or clears the synopsis of a movie or series           ║
 -- ╠══════════════════════════════════════════════════════════════╣

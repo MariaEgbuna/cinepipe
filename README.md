@@ -53,7 +53,7 @@ The database lives in two places. **Supabase is the source of truth:** titles ar
 
 **Triggers.** Trigger functions run in the background whenever data changes. They tidy titles and genres, build a short code for each title (like `BOB-11` for Bob's Burgers, 2011), flag rewatches, work out whether a season is finished, turn a rating into a verdict like Good or Excellent, and copy every deleted row into the recycle bin.
 
-**Python.** One script, `py/sync_supabase.py`, copies Supabase to the local database and reads its logins from a file in my home folder. Nothing private is in the code.
+**Python.** `py/sync_supabase.py` copies Supabase to the local database, and `py/fill_backdrops.py` fills in missing wide pictures once. Both read their logins from a file in my home folder. Nothing private is in the code.
 
 * * *
 
@@ -67,8 +67,10 @@ cinepipe/
 │   ├── 3-triggers.sql
 │   ├── 4-views.sql
 │   ├── 5-sample-data.sql
+│   ├── add-backdrop.sql     -- Adds the wide picture to an existing database
 │   └── cheat-sheet.sql      -- Handy queries to copy from
 ├── py/
+│   ├── fill_backdrops.py    -- Fills in missing wide pictures, once
 │   └── sync_supabase.py     -- Copies Supabase down to the local backup
 ├── docs/
 ├── images/
