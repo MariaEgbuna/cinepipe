@@ -346,6 +346,8 @@ FOR EACH ROW EXECUTE FUNCTION watchlogs.fn_process_log_entry();
 -- ║  GENRES        Split on &, trimmed, Title Cased, any Sci-Fi  ║
 -- ║                spelling becomes SciFi, and duplicates are    ║
 -- ║                removed.                                      ║
+-- ║                Sports becomes Sport. Family, Music and       ║
+-- ║                Tv Movie are dropped.                         ║
 -- ║  OTHER         Series platform is uppercased. Movie director ║
 -- ║                is Title Cased and movie country is           ║
 -- ║                uppercased.                                   ║
@@ -416,6 +418,10 @@ BEGIN
                 ELSE
                     v_split_genre := INITCAP(v_split_genre);
                 END IF;
+                IF v_split_genre = 'Sports' THEN
+                    v_split_genre := 'Sport';
+                END IF;
+                CONTINUE WHEN v_split_genre IN ('Family', 'Music', 'Tv Movie');
                 IF NOT (v_cleaned_genres @> ARRAY[v_split_genre]) THEN
                     v_cleaned_genres := ARRAY_APPEND(v_cleaned_genres, v_split_genre);
                 END IF;
